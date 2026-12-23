@@ -1,6 +1,7 @@
 /** The website: signing in with Ford, consent for agents, and settings. */
 import { AuthorizationError, CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import { readBody } from "./body";
+import { agentPicker, PICKER_STYLE } from "./connect";
 import { sameText, sha256 } from "./crypto";
 import { type AgentProps, type Env, takeLimits, userStub } from "./env";
 import { PENDING_MAX_AGE_S } from "./ford/auth";
@@ -73,7 +74,7 @@ function waitText(waitS: number): string {
 export async function handleWeb(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/style.css") {
-    return new Response(STYLE, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
+    return new Response(STYLE + PICKER_STYLE, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
   }
   if (url.pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n");
   if (request.method === "GET" && /^\/source(\.git)?(\/|$)/.test(url.pathname)) return sourcePage(url.pathname, env);
@@ -120,39 +121,12 @@ interface SignInOptions {
   guide?: boolean;
 }
 
-/** How to add this server to an agent. The names of the buttons are those in Claude's own help pages. */
-const addToAgent = (env: Env): Html => html`<details open>
-<summary>Claude app or website</summary>
-<ol>
-<li>Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noreferrer noopener">Claude's connectors page</a>.</li>
-<li>Select <strong>Add</strong>, then <strong>Add custom connector</strong>.</li>
-<li>Paste the address, select <strong>Continue</strong>, then <strong>Add</strong>.</li>
-<li>Select <strong>Connect</strong>. This site opens.</li>
-</ol>
-<p class="quiet small">On a Team or Enterprise plan, an owner has to add it first. Then you only select Connect.</p>
-</details>
-<details>
-<summary>Claude Code</summary>
-<p>Run these two commands in a terminal. The second one opens this site.</p>
-<code class="secret">claude mcp add --transport http --scope user fordpass ${env.PUBLIC_ORIGIN}/mcp</code>
-<code class="secret">claude mcp login fordpass</code>
-</details>
-<details>
-<summary>Another agent</summary>
-<p>Add the address as a remote MCP server (HTTP) that signs in with OAuth.</p>
-</details>`;
-
 const connectGuide = (env: Env): Html => html`<h2>Connect your agent</h2>
 <p>Do this on a computer, with Chrome or Edge. Already connected? <a href="#sign-in">Sign in below</a> to change your settings.</p>
 <ol class="steps">
 <li>
-<h3>Copy this address</h3>
-<code class="secret">${env.PUBLIC_ORIGIN}/mcp</code>
-</li>
-<li>
 <h3>Add it to your agent</h3>
-<p>Open the one you use.</p>
-${addToAgent(env)}
+${agentPicker(env.PUBLIC_ORIGIN)}
 </li>
 <li>
 <h3>Sign in and select Connect</h3>
@@ -278,9 +252,8 @@ ${fordSummary(a, v)}
 </section>
 <section>
 <h2>Agents</h2>
-<p>To connect one, copy this address and follow the steps for your agent:</p>
-<code class="secret">${env.PUBLIC_ORIGIN}/mcp</code>
-${addToAgent(env)}
+<p>To connect one, choose it and follow its steps.</p>
+${agentPicker(env.PUBLIC_ORIGIN)}
 <p class="quiet">This browser is signed in already, so on the page that opens you only select <strong>Connect</strong>.</p>
 ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 <li><div>${g.name}<br><span class="quiet small">${g.host}, connected ${ago(g.connectedAt)}, ${g.usedAt ? `used ${ago(g.usedAt)}` : "not used yet"}</span></div>

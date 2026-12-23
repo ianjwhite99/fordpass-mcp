@@ -1,6 +1,8 @@
 /** The Worker's entry point as deployed: its secret, Ford as the only sign-in, rate limits, and users kept apart. */
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { AGENTS } from "../src/connect";
 import type { Env } from "../src/env";
 import { FetchNet, NetError } from "../src/ford/net";
 import worker from "../src/index";
@@ -191,6 +193,62 @@ it("Ford is the only way in, and a new account has every command allowed", async
   for (const path of ["/login", "/join", "/new-key"]) expect((await browser.post(path, { key: "x" })).status).toBe(403);
   const page = await new Browser(ORIGIN).get("/");
   expect(page.text).not.toMatch(/account key|type="password"|name="(email|user|vin)/i);
+});
+
+/** What each agent's steps tell the reader to copy. */
+const toCopy = (steps: string): string[] => [...steps.matchAll(/<(code|pre) class="secret">(.*?)<\/\1>/gs)].map((m) => unescape(m[2]!));
+
+it("shows the steps of the agent that the reader picks, with this server's address", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const css = await (await call("/style.css")).text();
+  const { text: start } = await new Browser(ORIGIN).get("/");
+  const { text: settings } = await (await join()).get("/");
+  for (const page of [start, settings]) {
+    expect(page.match(/name="agent"/g)).toHaveLength(AGENTS.length);
+    expect(page.match(/name="agent"[^>]* checked/g)).toHaveLength(1);
+    for (const { id } of AGENTS) {
+      expect(page).toContain(`id="agent-${id}"`);
+      const steps = page.split(`<div class="agent for-${id}"`)[1]!.split('<div class="agent ')[0]!.split("</div>")[0]!;
+      expect(toCopy(steps).join("\n")).toContain(`${ORIGIN}/mcp`);
+      expect(css).toContain(`.agents:has(#agent-${id}:checked) .for-${id}`);
+    }
+    expect([...new Set(page.match(/https?:\/\/[^\s"&<]+\/mcp\b(?!-)/g))]).toEqual([`${ORIGIN}/mcp`]);
+  }
+});
+
+it("the README has the same steps, with the address in the settings", () => {
+  const read = (name: string) => readFileSync(name, "utf8");
+  const origin = /"PUBLIC_ORIGIN": "([^"]+)"/.exec(read("wrangler.jsonc"))![1]!;
+  const plain = (text: string) => text.replace(/\s+/g, " ");
+  const readme = read("README.md");
+  for (const { name, steps } of AGENTS) {
+    const part = readme.split(`<summary><strong>${name}</strong></summary>`)[1]?.split("</details>")[0];
+    expect(part, name).toBeDefined();
+    const { text } = steps(`${origin}/mcp`);
+    // The address alone is above all of them.
+    for (const copied of toCopy(text)) expect(plain(copied === `${origin}/mcp` ? readme : part!)).toContain(plain(copied));
+    for (const [, button] of text.matchAll(/<strong>([^<:]+)<\/strong>/g)) expect(plain(part!)).toContain(`**${unescape(button!)}**`);
+  }
+  expect([...new Set(readme.match(/https:\/\/[^\s"`]+\/mcp\b(?!-)/g))]).toEqual([`${origin}/mcp`]);
+});
+
+it("takes the return addresses that the steps say it takes, and no others", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const own = "cursor://anysphere.cursor-mcp/oauth/callback";
+  const ask = async (redirect_uris: string[], redirect_uri: string) => {
+    const response = await register({ redirect_uris });
+    if (response.status !== 201) return response.status;
+    const { client_id } = (await response.json()) as { client_id: string };
+    const query = new URLSearchParams({ response_type: "code", client_id, redirect_uri, state: "s", code_challenge: "c".repeat(43), code_challenge_method: "S256" });
+    return (await browser.get(`/authorize?${query}`)).status;
+  };
+  const browser = await join();
+  expect(await ask(["https://claude.ai/api/mcp/auth_callback"], "https://claude.ai/api/mcp/auth_callback")).toBe(200);
+  expect(await ask(["http://127.0.0.1/callback"], "http://127.0.0.1:45871/callback")).toBe(200);
+  expect(await ask([own, "http://localhost:8787/callback"], "http://localhost:8787/callback")).toBe(200);
+  expect(await ask([own, "http://localhost:8787/callback"], own)).toBe(400);
+  expect(await ask([own], own)).toBe(400);
+  expect(await ask(["http://agent.example/callback"], "http://agent.example/callback")).toBe(400);
 });
 
 it("a browser that opens /mcp gets to the sign-in page, and agents still get their 401", async () => {

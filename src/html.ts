@@ -171,6 +171,7 @@ ul.rows > li > div { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
 .inline label { flex: 1 0 100%; margin: 0; }
 .inline select { flex: 1 1 12rem; width: auto; margin: 0; }
 .secret { display: block; user-select: all; font: .95rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; background: var(--paper); border: 1px solid var(--line); border-radius: .85rem; padding: .75rem .9rem; margin-bottom: 1rem; }
+pre.secret { margin-top: 0; white-space: pre-wrap; }
 ol, ul { padding-left: 1.3rem; margin: 0 0 1rem; } li { margin-bottom: .6rem; } ol li::marker { font-weight: 650; color: var(--quiet); }
 ol.steps { list-style: none; padding: 0; margin: 0; counter-reset: step; }
 ol.steps > li { counter-increment: step; }
@@ -224,7 +225,17 @@ legend { padding: 0; font-weight: 650; color: var(--quiet); font-size: .875rem; 
 .modes label:has(:checked) { background: var(--accent); color: var(--on-accent); }
 .modes label:has([value=off]:checked) { background: var(--quiet); color: var(--card); }
 .modes label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
-@media (forced-colors: active) { .modes label:has(:checked) { outline: 2px solid; } }
+.picker { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1.25rem; }
+.picker legend { margin-bottom: .6rem; }
+.picker label { position: relative; display: flex; align-items: center; min-height: 2.75rem; margin: 0; padding: .4rem 1rem; border: 1px solid var(--line); border-radius: 99px; background: var(--paper); font-size: .9375rem; cursor: pointer; }
+.picker input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.picker label:hover { background: var(--tint); }
+.picker label:has(:checked) { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.picker label:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.agent h4 { margin: 1.5rem 0 .5rem; }
+.agent li > .secret { margin: .5rem 0 0; }
+.agent > :last-child { margin-bottom: 0; }
+@media (forced-colors: active) { .modes label:has(:checked), .picker label:has(:checked) { outline: 2px solid; } }
 @media (min-width: 60rem) {
   .truck { display: block; }
   .columns { display: grid; gap: 0 1.25rem; align-items: start; }

@@ -145,6 +145,14 @@ step("a browser at the agents' address gets to the sign-in page", async () => {
   assert.match(agent.headers.get("WWW-Authenticate"), /resource_metadata/);
 });
 
+step("the start page has steps for each agent, with this server's address", async () => {
+  const { text } = await new Browser(origin).get("/");
+  for (const id of ["claude", "claude-code", "chatgpt", "codex", "cursor", "vscode", "custom"]) {
+    assert.ok(text.includes(`id="agent-${id}"`), id);
+    assert.ok(text.split(`<div class="agent for-${id}"`)[1].split("</div>")[0].includes(`${origin}/mcp`), id);
+  }
+});
+
 step("the code it runs can be read and cloned by anyone, without the history", async () => {
   const root = fileURLToPath(new URL("..", import.meta.url));
   const browser = new Browser(origin);

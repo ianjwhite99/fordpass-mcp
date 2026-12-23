@@ -1,4 +1,4 @@
-/** The pages at /source, which show the code that this Worker was built from. `git clone` gets it from the static files next to them. */
+/** The pages at /source, which show the code that this Worker was built from. The static files next to them hold a copy for Git at /source.git. */
 import type { Env } from "./env";
 import { type Html, html, page, redirect } from "./html";
 
@@ -14,6 +14,9 @@ interface Source {
 let source: Source | undefined;
 
 const load = async (env: Env): Promise<Source> => (source ??= (await (await env.ASSETS.fetch(`${env.PUBLIC_ORIGIN}/source.json`)).json()) as Source);
+
+/** Where `git clone` gets the code. */
+const REPOSITORY = "https://github.com/ianjwhite99/fordpass-mcp.git";
 
 /** Where to look first, and why. */
 const HIGHLIGHTS: [string, string][] = [
@@ -56,7 +59,7 @@ ${id && html`<div><dt>Cloudflare version</dt><dd class="quiet"><code>${id}</code
 </section>
 <section>
 <h2>Get a copy</h2>
-<code class="secret">git clone ${env.PUBLIC_ORIGIN}/source.git</code>
+<code class="secret">git clone ${REPOSITORY}</code>
 <p>Then follow the <a href="/source/docs/deploy.md">deployment guide</a>. It is free to use and change under the <a href="/source/LICENSE">Apache 2.0 license</a>.</p>
 </section>
 <section>

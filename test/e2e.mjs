@@ -150,7 +150,7 @@ step("the code it runs can be read and cloned by anyone, without the history", a
   const browser = new Browser(origin);
   const page = await browser.get("/source");
   assert.equal(page.status, 200);
-  assert.ok(page.text.includes(`git clone ${origin}/source.git`));
+  assert.ok(page.text.includes("git clone https://github.com/ianjwhite99/fordpass-mcp.git"));
   const file = await browser.get("/source/src/crypto.ts");
   const shown = [...file.text.matchAll(/<a id="L\d+" href="#L\d+">(.*?)<\/a>/g)].map((m) => unescape(m[1]).trimEnd()).join("\n");
   assert.equal(`${shown}\n`, readFileSync(join(root, "src/crypto.ts"), "utf8"));

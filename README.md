@@ -2,7 +2,7 @@
 
 Let an AI agent check your Ford and send it commands, through your own FordPass account.
 
-This is an [MCP](https://modelcontextprotocol.io) server that you host yourself. Ask your agent "Is the truck locked?" or "Start charging", and it uses your vehicle's data and commands to answer. It is written in TypeScript and runs on Cloudflare Workers' free plan.
+This is an [MCP](https://modelcontextprotocol.io) server that you can also host yourself. Ask your agent "Is the truck locked?" or "Start charging", and it uses your vehicle's data and commands to answer. It is written in TypeScript and runs on Cloudflare Workers' free plan.
 
 > [!IMPORTANT]
 > **This is not an official Ford service.** It isn't made by, affiliated with or endorsed by Ford Motor Company. It uses the private service behind the FordPass app, which Ford can change or block at any time. Ford could also lock an account that uses it, and then the FordPass app stops working for that account too. Use it at your own risk.
@@ -29,11 +29,11 @@ FordPass accounts from North America, Europe, Australia, New Zealand and South A
 
 ## Get started
 
-1. **Host it.** Follow [the deployment guide](docs/deploy.md). You need a Cloudflare account with a domain. Below, `fordpass.example.com` stands for your own address.
-2. **Add it to your agent.** The address is `https://fordpass.example.com/mcp`. For Claude Code:
+1. **Choose a server.** Use the one at `https://fordpass-mcp.ian-9f3.workers.dev` if you [trust whoever runs it](#security), or [host your own](docs/deploy.md) and use its address instead.
+2. **Add it to your agent.** The address is `https://fordpass-mcp.ian-9f3.workers.dev/mcp`. For Claude Code:
 
    ```sh
-   claude mcp add --transport http fordpass https://fordpass.example.com/mcp
+   claude mcp add --transport http fordpass https://fordpass-mcp.ian-9f3.workers.dev/mcp
    ```
 
 3. **Sign in with Ford.** Your agent opens a page that takes you through it. [The steps are below](#sign-in-with-ford).
@@ -77,7 +77,11 @@ Whoever runs a server could change it so that it takes over the vehicles of ever
 - You can disconnect an agent, disconnect Ford or delete your data at any time.
 - Vehicle status, including location, is never stored.
 
-Every server shows the code it was built from at `/source`, and anyone can `git clone` it from there.
+Every server shows the code it was built from at `/source`. To get a copy:
+
+```sh
+git clone https://github.com/ianjwhite99/fordpass-mcp.git
+```
 
 [How it works](docs/how-it-works.md) covers the design and its limits. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -104,7 +108,7 @@ None of these contacts Ford or needs a Cloudflare account.
 | `src/limits.ts`, `src/body.ts` | Rate and size limits |
 | `src/signin.ts` | Signing in with Ford |
 | `src/web.ts`, `src/html.ts` | The website |
-| `src/source.ts`, `scripts/publish-source.mjs` | The source code pages and the copy for `git clone` |
+| `src/source.ts`, `scripts/publish-source.mjs` | The source code pages, and the copy for Git at `/source.git` |
 | `src/ford/` | Ford's sign-in and vehicle service |
 
 ## Credits and license

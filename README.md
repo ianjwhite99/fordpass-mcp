@@ -130,7 +130,7 @@ What is stored besides the tokens: vehicle names and VINs, connected agents, and
 
 An account belongs to a user id in Ford's directory. The server gets it from Ford's login service, in the answer to the login code, and uses nothing that was typed or pasted. The pasted link only carries the code. It works only in the browser that started the sign-in, which holds the PKCE verifier and `state` in an encrypted cookie, and the server sends each code to Ford once.
 
-The id is the `sub` of the ID token, or `oid` when `sub` holds no id. Microsoft documents both for the sign-in service that Ford uses, but nobody has seen Ford's real answer yet. If it has no such id, was meant for another app, or has expired, nobody is signed in and nothing is stored. The page then says "Ford didn't say clearly who signed in", with the reason. Don't try again in that case: the code in `src/ford/auth.ts` has to change first.
+The id is the `oid` of the ID token, or `sub` when `oid` holds no id. Microsoft documents both for the sign-in service that Ford uses, but nobody has seen Ford's real answer yet. If it has no such id, was meant for another app, or has expired, nobody is signed in and nothing is stored. The page then says "Ford didn't say clearly who signed in", with the reason. Don't try again in that case: the code in `src/ford/auth.ts` has to change first.
 
 ## Limits
 

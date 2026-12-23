@@ -328,6 +328,34 @@ it("a flood of token requests stops writing, and connected agents go on", async 
   expect((await token({ grant_type: "refresh_token", refresh_token: agent.refresh_token, client_id: agent.client_id })).status).toBe(200);
 });
 
+it("a connected agent still renews after the daily total, however much other connected agents ask", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { browser } = await join();
+  await linkFord(browser);
+  const agent = await connect(browser);
+  const total = () => (limiterState.storage.sql.exec("SELECT coalesce(sum(count), 0) AS n FROM hits WHERE key = 'token/unknown'").one() as { n: number }).n;
+  expect(total()).toBe(0);
+
+  // One stranger's own 51 connections, each used up to its limit: over 2,000 requests.
+  const stranger = "e".repeat(64);
+  for (let g = 0; g < 51; g++) {
+    await env.OAUTH_KV.put(`grant:${stranger}:g${g}`, "{}");
+    ip = `198.51.100.${g}`;
+    for (let i = 0; i < 40; i++) expect((await token({ grant_type: "refresh_token", refresh_token: `${stranger}:g${g}:x`, client_id: "x" })).status).not.toBe(429);
+  }
+  expect(total()).toBe(0);
+
+  // And the total for requests about no connection, used up.
+  for (let i = 0; i < 2000; i++) {
+    ip = `203.0.113.${i % 10}`;
+    expect((await token({})).status).not.toBe(429);
+  }
+  ip = "192.0.2.1";
+  expect((await token({})).status).toBe(429);
+  expect((await token({ grant_type: "refresh_token", refresh_token: agent.refresh_token, client_id: agent.client_id })).status).toBe(200);
+  expect(total()).toBe(2000);
+});
+
 it("only an existing connection has a limit of its own, and an empty or false field doesn't avoid it", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const { browser } = await join();

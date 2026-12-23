@@ -115,11 +115,11 @@ What is stored besides the tokens: vehicle names and VINs, connected agents, and
 | New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
 | Pages that ask whether to connect an agent | 20 an hour and 40 a day per user, 200 a day in total |
 | Token requests | 300 in 10 minutes and 600 a day per network, 40 a day per connected agent |
-| Token requests in total | 2,000 a day for connected agents, and 2,000 a day for all others |
+| Token requests that aren't from a connected agent | 2,000 a day in total |
 
 A network is one IPv4 address, or one IPv6 /64. Past a limit, the server answers with status 429 and says when to try again. The numbers are in `src/limits.ts`.
 
-Someone with many addresses could use up a day's new accounts, registrations or token requests for unknown agents, so that nobody new can join or connect an agent that day. Agents already connected keep working, because their token requests are counted apart. A request that is refused for its limit is not counted and writes nothing.
+Someone with many addresses could use up a day's new accounts, registrations or token requests for unknown agents, so that nobody new can join or connect an agent that day. Agents already connected keep working, because their token requests don't count toward that total. A request that is refused for its limit is not counted and writes nothing.
 
 Requests are also limited in size: 64 KB for `/mcp` and the website's forms, and 16 KB for registrations and token requests. Anything longer gets status 413.
 

@@ -31,15 +31,13 @@ export const LIMITS = {
   ],
   /**
    * `grant` is the existing connection that the request is about, or null. A normal agent renews its
-   * access about 6 times a day. Requests about no connection have a total of their own, so a stranger
-   * who uses it up doesn't stop connected agents.
+   * access about 6 times a day. The total counts only requests about no connection. Connected agents
+   * have none, because anyone can sign up and connect enough agents to use it up for everyone.
    */
   token: (from: string, grant: string | null): Limit[] => [
     { key: `token/${from}`, max: 300, windowS: 600 },
     { key: `token/day/${from}`, max: 600, windowS: DAY_S },
-    ...(grant
-      ? [{ key: `grant/${grant}`, max: 40, windowS: DAY_S }, { key: "token/connected", max: 2000, windowS: DAY_S }]
-      : [{ key: "token/unknown", max: 2000, windowS: DAY_S }]),
+    grant ? { key: `grant/${grant}`, max: 40, windowS: DAY_S } : { key: "token/unknown", max: 2000, windowS: DAY_S },
   ],
   /** Every consent page costs a KV write, and the free plan has 1,000 a day for everything. */
   consent: (userId: string): Limit[] => [

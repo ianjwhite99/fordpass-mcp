@@ -1,9 +1,9 @@
 # FordPass MCP on Cloudflare Workers
 
-An invite-only, hosted version of the server in this repository, for the free Workers plan. People connect their own Ford account at `https://fordpass.dorne.dev`, and their AI agents connect to `https://fordpass.dorne.dev/mcp`.
+A hosted version of the server in this repository, open to anyone, for the free Workers plan. People create an account and connect their own Ford account at `https://fordpass.dorne.dev`, and their AI agents connect to `https://fordpass.dorne.dev/mcp`.
 
 > [!WARNING]
-> **Whoever runs this holds access that can unlock and start other people's vehicles.** Invite only people who trust you with that.
+> **Whoever runs this holds access that can unlock and start other people's vehicles.** Anyone can sign up, so expect strangers among them. The site tells them this before they connect Ford.
 >
 > **It uses Ford's private app API.** Ford can block it, or lock an account that uses it, which would lock its owner out of the FordPass app too.
 >
@@ -36,21 +36,15 @@ Before you start:
 4. Turn off builds for other branches if the page offers it.
 5. Select **Save and Deploy** and wait for the build to finish.
 
-The site is now live, but it answers every request with "This server is not set up yet." (status 503) until it has both secrets.
+The site is now live, but it answers every request with "This server is not set up yet." (status 503) until it has its secret.
 
-### 2. Add the secrets
+### 2. Add the secret
 
-Make both values in a password manager: 64 random letters and digits, different for each. The server refuses anything under 32 characters. Keep them there, because Cloudflare never shows a secret again. Don't paste them into a chat or commit them.
+There is one, `TOKEN_KEY`, which encrypts Ford's tokens. Make it in a password manager: 64 random letters and digits. The server refuses anything under 32 characters. Keep it there, because Cloudflare never shows a secret again, and if you lose or change it, everyone has to connect Ford again. Don't paste it into a chat or commit it.
 
 1. Open the `fordpass-mcp` Worker, then **Settings > Variables and Secrets > Add**. Don't use **Build variables and secrets**: the running Worker can't see those.
-2. Choose the type **Secret**, and add both:
-
-   | Name | Purpose |
-   |---|---|
-   | `TOKEN_KEY` | Encrypts Ford's tokens. If you lose or change it, everyone has to connect Ford again |
-   | `ADMIN_KEY` | Opens `/admin`, where you, and only you, invite and remove people |
-
-3. Select **Deploy**. Later deploys keep the secrets.
+2. Choose the type **Secret**, enter `TOKEN_KEY` as the name, and paste the value.
+3. Select **Deploy**. Later deploys keep the secret.
 
 ### 3. Limit what starts a deploy
 
@@ -64,19 +58,18 @@ From then on, every merge to `main` that changes `worker/` is deployed.
 ### 4. Check it
 
 1. Open `https://fordpass.dorne.dev`. A certificate error in the first few minutes usually means that the certificate is still being issued.
-2. Open `https://fordpass.dorne.dev/admin` and sign in with `ADMIN_KEY`. Under **Invite someone**, enter who it is for and select **Create invite code**. Copy the code: it is shown only once, and works once, for 7 days.
-3. Use the invite yourself, as described under [Use](#use), and connect Ford from a computer.
-4. Ask your agent for the vehicle's status, and check it before you turn on any command.
+2. Select **Create account**, and go on as described under [Use](#use). Connect Ford from a computer.
+3. Ask your agent for the vehicle's status, and check it before you turn on any command.
 
 If connecting Ford or reading the status fails, stop. Trying again and again could get the Ford account locked.
 
 ### If something goes wrong
 
 - **The build fails:** read its log in the Worker's **Deployments** tab, under **View build history**.
-- **"This server is not set up yet." doesn't go away:** the Worker's logs name the secret that is missing or too short.
+- **"This server is not set up yet." doesn't go away:** `TOKEN_KEY` is missing or too short. The Worker's logs say so.
 - **A merge doesn't start a build:** check the build watch paths.
 - **A release is bad:** roll back to the previous version under **Deployments**. This doesn't undo changes to stored data.
-- **You have to stop it now:** remove `fordpass.dorne.dev` under **Settings > Domains & Routes**. The next deploy would add it back, so disconnect the repository under **Settings > Build** too.
+- **You have to stop it now:** remove `fordpass.dorne.dev` under **Settings > Domains & Routes**. The next deploy would add it back, so disconnect the repository under **Settings > Build** too. There is no way to remove just one person.
 
 To use another domain, change `routes` and `PUBLIC_ORIGIN` in `wrangler.jsonc`. For another Cloudflare account, create a KV namespace there and put its ID in `kv_namespaces`.
 
@@ -86,7 +79,7 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 
 ## Use
 
-1. Open the site and enter the invite code. Save the account key it shows: it is the only way to sign in from another browser. If someone loses theirs, remove them in `/admin` and invite them again.
+1. Open the site and select **Create account**. Save the account key it shows: it is the only way to sign in from another browser. If you lose it, create a new account. If a browser is still signed in to the old one, delete that account there, or replace its key.
 2. Connect Ford. You sign in on Ford's own page, on a computer, and paste the link it ends at.
 3. Add the address to your agent and approve it in the browser. For Claude Code:
 
@@ -100,7 +93,7 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 
 - **Approval.** A command tool only returns a link. The command is sent when its user, signed in on the website, presses "Allow once" within 5 minutes. Agents can't do that with their token. MCP's own way of asking (elicitation) isn't used, because the answer would come through the agent's client, which could make it up.
 - **Its limit.** An agent that controls your signed-in browser, or knows your account key, can do whatever you can.
-- **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. The owner has `TOKEN_KEY` and could decrypt them.
+- **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. Whoever runs the server has `TOKEN_KEY` and could decrypt them.
 - **Each user** has a separate Durable Object. An agent's token leads to one user's object only.
 - **Disconnecting** an agent takes effect at once, and so does deleting an account.
 - **Each command is sent once.** If no answer comes back, the result is reported as unknown.
@@ -116,9 +109,18 @@ What is stored besides the tokens: vehicle names and VINs, connected agents, and
 | Asking for commands | 20 an hour per user, 5 waiting at a time |
 | `refresh_vehicle` | 24 a day per vehicle |
 | Ford sign-in | 10 starts and tries an hour per user |
-| New agent registrations | 200 a day in total, 20 an hour per IP address |
+| Finishing a Ford sign-in | 20 an hour per network |
+| New accounts | 5 an hour and 10 a day per network, 100 a day in total |
+| Signing in with an account key | 20 tries in 15 minutes per network |
+| New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
+| Pages that ask whether to connect an agent | 20 an hour per user |
+| Token requests | 300 in 10 minutes per network, 40 a day per connected agent |
 
-The free plan also allows only 1,000 KV writes a day, which connecting agents and renewing their access use up. A stranger could use up the registrations, so that no new agent can connect that day; agents already connected keep working. The free plan's limit of 10 ms of CPU time a request hasn't been checked on Cloudflare.
+A network is one IPv4 address, or one IPv6 /64. Past a limit, the server answers with status 429 and says when to try again. The numbers are in `src/limits.ts`.
+
+Someone with many addresses could use up a day's new accounts or registrations, so that nobody new can join or connect an agent that day. Agents already connected keep working.
+
+The free plan also allows only 1,000 KV writes a day in total. Connecting an agent takes a few, and one that is in use all day takes about 12 to renew its access, so expect trouble at about 80 such agents. The paid plan has no daily limit. The free plan's limit of 10 ms of CPU time a request hasn't been checked on Cloudflare.
 
 The server speaks MCP versions 2025-03-26 to 2025-11-25. Clients that support only 2026-07-28 or later can't use it.
 
@@ -142,6 +144,6 @@ None of them contacts Ford or needs a Cloudflare account.
 | `src/index.ts`, `src/env.ts` | Entry point, OAuth setup, settings check |
 | `src/mcp.ts`, `src/tools.ts` | MCP protocol and tool list |
 | `src/user.ts` | One user's account, agents, command requests and tokens |
-| `src/registry.ts` | Invites, members, the owner's sessions, rate limits |
+| `src/limits.ts` | Rate limits for what anyone can reach |
 | `src/web.ts`, `src/html.ts` | The website |
 | `src/ford/` | Ford's sign-in and vehicle API, ported from `../src` |

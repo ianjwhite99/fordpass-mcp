@@ -1,9 +1,10 @@
 import { OAuthProvider, type OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
-import { type AgentProps, configProblem, type Env, registry, userStub } from "./env";
+import { type AgentProps, configProblem, type Env, takeLimits, userStub } from "./env";
+import { LIMITS, networkOf } from "./limits";
 import { handleMcp } from "./mcp";
 import { handleWeb, SCOPE } from "./web";
 
-export { Registry } from "./registry";
+export { Limiter } from "./limits";
 export { User } from "./user";
 
 /** An agent's requests. Its token leads to the `agent...` methods of one user's object and nothing else. */
@@ -43,12 +44,29 @@ const createProvider = (origin: string): OAuthProvider<Env> => new OAuthProvider
 
 let provider: OAuthProvider<Env> | undefined;
 
-/** Limits what a stranger can do to the free plan's daily quotas. */
-async function isFlooding(request: Request, path: string, env: Env): Promise<boolean> {
-  if (request.method !== "POST" || !path.startsWith("/oauth/")) return false;
-  const ip = request.headers.get("CF-Connecting-IP") ?? "local";
-  if (path === "/oauth/register") return !(await registry(env).allow(`register/${ip}`, 20, 3600)) || !(await registry(env).allow("register", 200, 86_400));
-  return !(await registry(env).allow(`token/${ip}`, 300, 600));
+/** Far more than any real client sends. A registration is stored, so its size matters. */
+const MAX_OAUTH_BODY = 16 * 1024;
+
+const oauthError = (status: number, error: string, description: string, headers: HeadersInit = {}): Response =>
+  Response.json({ error, error_description: description }, { status, headers: { "Cache-Control": "no-store", ...headers } });
+
+/** The connection that a token request is about, such as `userId:grantId`, or null. */
+async function grantOf(request: Request): Promise<string | null> {
+  const form = new URLSearchParams(await request.clone().text());
+  return /^([0-9a-f]{64}:[\w-]{1,64}):/.exec(form.get("refresh_token") ?? form.get("code") ?? "")?.[1] ?? null;
+}
+
+/** Refuses what would let a stranger use up the free plan's quotas. Null lets the request through. */
+async function refuseFlood(request: Request, path: string, env: Env): Promise<Response | null> {
+  if (request.method !== "POST" || (path !== "/oauth/register" && path !== "/oauth/token")) return null;
+  if (Number(request.headers.get("Content-Length") ?? Infinity) > MAX_OAUTH_BODY) return oauthError(413, "invalid_request", "The request is too large, or does not say how large it is.");
+  const from = networkOf(request);
+  let wait = await takeLimits(env, path === "/oauth/register" ? LIMITS.register(from) : LIMITS.token(from));
+  if (wait === 0 && path === "/oauth/token") {
+    const grant = await grantOf(request);
+    if (grant) wait = await takeLimits(env, LIMITS.grant(grant));
+  }
+  return wait > 0 ? oauthError(429, "temporarily_unavailable", "Too many requests. Try again later.", { "Retry-After": String(wait) }) : null;
 }
 
 export default {
@@ -60,8 +78,9 @@ export default {
     }
     const url = new URL(request.url);
     if (url.origin !== env.PUBLIC_ORIGIN) return new Response("Wrong address.\n", { status: 421 });
-    if (await isFlooding(request, url.pathname, env)) return new Response("Too many requests.\n", { status: 429, headers: { "Retry-After": "600" } });
     try {
+      const refusal = await refuseFlood(request, url.pathname, env);
+      if (refusal) return refusal;
       provider ??= createProvider(env.PUBLIC_ORIGIN);
       return await provider.fetch(request, env, ctx);
     } catch (e) {

@@ -1,5 +1,5 @@
 /**
- * The whole flow against `wrangler dev` and a mock Ford: invite, Ford sign-in, OAuth with the official
+ * The whole flow against `wrangler dev` and a mock Ford: a new account, Ford sign-in, OAuth with the official
  * MCP client, tools, approvals, revocation and deletion. Nothing here contacts Ford or Cloudflare.
  */
 import assert from "node:assert/strict";
@@ -9,7 +9,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Browser, unescape } from "./browser.mjs";
-import { ADMIN_KEY, startWorker } from "./dev-server.mjs";
+import { startWorker } from "./dev-server.mjs";
 import { MockFord, VIN } from "./mock-ford.mjs";
 
 const ford = new MockFord();
@@ -79,7 +79,6 @@ class Agent {
 const steps = [];
 const step = (name, run) => steps.push([name, run]);
 
-const owner = new Browser(origin);
 const alice = new Browser(origin);
 const bob = new Browser(origin);
 const a1 = new Agent("Claude <b>Code</b>");
@@ -97,13 +96,9 @@ async function settled(agent, id) {
   }
   throw new Error("the command never settled");
 }
-async function invite(note) {
-  const page = await owner.submit(await owner.get("/admin"), "/admin/invite", [["note", note]]);
-  return /fpi_[\w-]+/.exec(page.text)[0];
-}
-async function join_(who, code) {
-  const page = await who.submit(await who.get("/"), "/join", [["code", code]]);
-  return { page, key: /fpk_[\w-]+/.exec(page.text)?.[0] };
+async function join_(who) {
+  const page = await who.submit(await who.get("/"), "/join");
+  return /fpk_[\w-]+/.exec(page.text)?.[0];
 }
 async function linkFord(who, page) {
   page = await who.submit(page, "/ford/start", [["region", "usa"]]);
@@ -114,7 +109,7 @@ async function linkFord(who, page) {
 /** Looks for Ford's tokens and codes, and for our own keys, everywhere they must not be. */
 function checkForLeaks(expectInStorage) {
   const files = readdirSync(worker.state, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => readFileSync(join(f.parentPath, f.name), "latin1"));
-  const seen = { storage: files.join("\n"), log: worker.log, agents: agentTexts.join("\n"), pages: [...alice.pages, ...bob.pages, ...owner.pages].join("\n") };
+  const seen = { storage: files.join("\n"), log: worker.log, agents: agentTexts.join("\n"), pages: [...alice.pages, ...bob.pages].join("\n") };
   assert.ok(ford.secrets.size >= 5);
   // Proves that the search looks in the right files.
   if (expectInStorage) assert.ok(seen.storage.includes(expectInStorage));
@@ -128,23 +123,18 @@ step("strangers get nothing", async () => {
   assert.equal((await fetch(`${origin}/mcp`, { method: "POST", headers: { Authorization: "Bearer a:b:c" }, body: "{}" })).status, 401);
   const stranger = new Browser(origin);
   assert.match((await stranger.get("/authorize?client_id=x")).text, /Sign in/);
-  assert.equal((await stranger.post("/join", { code: "fpi_guess" })).status, 403);
+  assert.equal((await stranger.post("/join", {}, { Origin: "https://evil.example" })).status, 403);
   assert.equal((await stranger.post("/login", { key: `fpk_${"0".repeat(64)}_${"a".repeat(43)}` })).status, 403);
-  assert.equal((await stranger.post("/admin/invite", { note: "me" })).status, 403);
-  assert.equal((await stranger.post("/admin/login", { key: "wrong" })).status, 403);
+  assert.equal((await stranger.get("/admin")).status, 404);
   const page = await stranger.request("/");
   assert.match(page.headers.get("Content-Security-Policy"), /default-src 'none'.*frame-ancestors 'none'/);
 });
 
-step("the owner invites, and an invite works once", async () => {
-  await owner.submit(await owner.get("/admin"), "/admin/login", [["key", ADMIN_KEY]]);
-  const code = await invite("Alice");
-  assert.doesNotMatch((await owner.get("/admin")).text, new RegExp(code));
-  const joined = await join_(alice, code);
-  aliceKey = joined.key;
+step("anyone can create an account", async () => {
+  aliceKey = await join_(alice);
   assert.ok(aliceKey);
-  assert.equal((await join_(new Browser(origin), code)).page.status, 403);
-  assert.ok((await join_(bob, await invite("Bob"))).key);
+  const bobKey = await join_(bob);
+  assert.ok(bobKey && bobKey !== aliceKey);
   const cookie = (await new Browser(origin).post("/login", { key: aliceKey })).headers.get("Set-Cookie");
   assert.match(cookie, /^__Host-.*Secure; HttpOnly; SameSite=Lax/);
 });
@@ -333,12 +323,19 @@ step("deleting the account deletes everything", async () => {
   assert.doesNotMatch((await alice.get("/")).text, /<h1>Settings/);
   assert.equal((await alice.post("/login", { key: aliceKey })).status, 403);
   await assert.rejects(a2.tools());
-  const admin = await owner.get("/admin");
-  assert.ok(!admin.text.includes("Alice") && admin.text.includes("Bob"));
   assert.match((await b1.call("sign_in_status")).text, /is connected/);
-  await owner.submit(admin, "/admin/remove");
+  await bob.submit(await bob.get("/"), "/delete", [["sure", "yes"]]);
   await assert.rejects(b1.tools());
   checkForLeaks();
+});
+
+step("new accounts are limited", async () => {
+  // Alice and Bob were the first two of five.
+  for (let i = 0; i < 3; i++) assert.ok(await join_(new Browser(origin)));
+  const refused = await new Browser(origin).post("/join", {});
+  assert.equal(refused.status, 429);
+  assert.ok(Number(refused.headers.get("Retry-After")) > 0);
+  assert.match(refused.text, /Too many new accounts/);
 });
 
 let failed = false;

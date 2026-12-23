@@ -1,15 +1,15 @@
-/** The website: joining, connecting Ford, consent for agents, approvals, settings and the owner's page. */
+/** The website: joining, connecting Ford, consent for agents, approvals and settings. */
 import { AuthorizationError, CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import { sha256 } from "./crypto";
-import { type AgentProps, type Env, registry, userStub } from "./env";
+import { type AgentProps, type Env, takeLimits, userStub } from "./env";
 import { findRegion, REGIONS } from "./ford/regions";
 import { Html, html, page, redirect, STYLE } from "./html";
+import { LIMITS, networkOf } from "./limits";
 import { COMMANDS, findCommand, WARNINGS } from "./tools";
 import type { Account, CommandRequest, User } from "./user";
 
 export const SCOPE = "vehicle";
 const SESSION_COOKIE = "__Host-fp_session";
-const ADMIN_COOKIE = "__Host-fp_admin";
 const MAX_FORM = 64 * 1024;
 
 /** A signed-in browser. */
@@ -51,8 +51,16 @@ function ago(at: number): string {
   return "";
 }
 
-const messagePage = (title: string, text: string, status: number): Response =>
-  page(title, html`<h1>${title}</h1><p>${text}</p><p><a class="button plain" href="/">Go to the start page</a></p>`, { status });
+const messagePage = (title: string, text: string, status: number, headers?: Headers): Response =>
+  page(title, html`<h1>${title}</h1><p>${text}</p><p><a class="button plain" href="/">Go to the start page</a></p>`, headers ? { status, headers } : { status });
+
+const retryAfter = (waitS: number): Headers => new Headers({ "Retry-After": String(waitS) });
+
+/** When to try again, in words. */
+function waitText(waitS: number): string {
+  const [n, unit] = waitS > 5400 ? [Math.ceil(waitS / 3600), "hour"] : [Math.ceil(waitS / 60), "minute"];
+  return `Try again in ${n} ${unit}${n === 1 ? "" : "s"}.`;
+}
 
 export async function handleWeb(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
@@ -80,7 +88,6 @@ async function visitor(request: Request, env: Env): Promise<Visitor | null> {
 
 async function get(request: Request, url: URL, env: Env): Promise<Response> {
   const path = url.pathname;
-  if (path === "/admin") return adminPage(request, env);
   const requestId = /^\/requests\/([\w-]+)$/.exec(path)?.[1];
   if (path !== "/" && path !== "/ford" && path !== "/authorize" && !requestId) return messagePage("Page not found", "There is nothing at this address.", 404);
   const v = await visitor(request, env);
@@ -91,10 +98,10 @@ async function get(request: Request, url: URL, env: Env): Promise<Response> {
   return homePage(env, v);
 }
 
-function welcomePage(next: string, problem: string | null = null, status = 200): Response {
+function welcomePage(next: string, problem: string | null = null, status = 200, headers = new Headers()): Response {
   const why = next.startsWith("/authorize") ? "An AI agent wants to connect to your Ford. Sign in first."
     : next.startsWith("/requests") ? "An AI agent wants your approval. Sign in to see what for."
-    : "Let an AI agent check your Ford, and ask you before it does anything to it. You need an invite.";
+    : "Let an AI agent check your Ford, and ask you before it does anything to it.";
   return page("Sign in", html`
 <h1>Your Ford, through your AI agent</h1>
 <p>${why}</p>
@@ -110,13 +117,12 @@ ${hidden("next", next)}
 </section>
 <section>
 <h2>New here?</h2>
+<p>Create an account here, then connect your own Ford account to it. Connecting Ford takes a computer, not a phone.</p>
 <form method="post" action="/join">
 ${hidden("next", next)}
-<label for="code">Invite code</label>
-<input id="code" name="code" type="text" autocomplete="off" spellcheck="false" required>
-<button class="plain">Use invite</button>
+<button class="plain">Create account</button>
 </form>
-</section>`, { status });
+</section>`, { status, headers });
 }
 
 function keyPage(key: string, next: string, headers?: Headers): Response {
@@ -226,7 +232,8 @@ ${hidden("csrf", v.csrf)}${hidden("next", next)}
 ${error(problem)}
 ${steps}
 ${pending ? html`<section>${start}</section>` : html`<section class="notice"><h2>Before you start</h2>
-<p>This uses Ford's private app API. Ford may block it, or lock a FordPass account that uses it, which would lock you out of the FordPass app too. A second FordPass account that shares the vehicle is safer.</p></section>
+<p>This uses Ford's private app API. Ford may block it, or lock a FordPass account that uses it, which would lock you out of the FordPass app too. A second FordPass account that shares the vehicle is safer.</p>
+<p>Whoever runs this site could use the access you give it, so connect only if you trust them.</p></section>
 <section>${start}</section>`}`, { status: problem ? 400 : 200 });
 }
 
@@ -269,8 +276,8 @@ ${plate}
 
 async function post(request: Request, url: URL, env: Env, form: Form): Promise<Response> {
   const path = url.pathname;
-  if (path === "/login" || path === "/join") return signIn(request, env, form, path === "/join");
-  if (path.startsWith("/admin")) return adminPost(request, path, env, form);
+  if (path === "/login") return login(request, env, form);
+  if (path === "/join") return join(request, env, form);
   const v = await visitor(request, env);
   if (!v || field(form, "csrf") !== v.csrf) return messagePage("You were signed out", "Sign in and try again. Nothing was changed.", 403);
   const { user, secret } = v;
@@ -294,6 +301,8 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
       return problem ? fordPage(v, next, problem) : redirect(fordUrl);
     }
     case "/ford/finish": {
+      const wait = await takeLimits(env, LIMITS.ford(networkOf(request)));
+      if (wait > 0) return messagePage("Too many Ford sign-ins", waitText(wait), 429, retryAfter(wait));
       const problem = await user.fordFinish(secret, field(form, "link"));
       return problem ? fordPage(v, next, problem) : redirect(next);
     }
@@ -314,21 +323,21 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
   return messagePage("Page not found", "There is nothing at this address.", 404);
 }
 
-const ipOf = (request: Request): string => request.headers.get("CF-Connecting-IP") ?? "local";
-
-async function signIn(request: Request, env: Env, form: Form, join: boolean): Promise<Response> {
+async function login(request: Request, env: Env, form: Form): Promise<Response> {
   const next = safeNext(field(form, "next"));
-  if (!(await registry(env).allow(`login/${ipOf(request)}`, 20, 900))) return welcomePage(next, "Too many tries. Wait 15 minutes.", 429);
-  if (join) {
-    const id = env.USER.newUniqueId();
-    if (!(await registry(env).redeem(field(form, "code").trim(), id.toString()))) {
-      return welcomePage(next, "That invite code is wrong, used up or expired.", 403);
-    }
-    const key = await env.USER.get(id).create();
-    return keyPage(key, next, (await openSession(env, key))!);
-  }
+  const wait = await takeLimits(env, LIMITS.login(networkOf(request)));
+  if (wait > 0) return welcomePage(next, `Too many tries. ${waitText(wait)}`, 429, retryAfter(wait));
   const headers = await openSession(env, field(form, "key").trim());
   return headers ? redirect(next, headers) : welcomePage(next, "That account key is wrong.", 403);
+}
+
+/** Anyone may have an account. It is worth nothing until its owner connects their own Ford account. */
+async function join(request: Request, env: Env, form: Form): Promise<Response> {
+  const next = safeNext(field(form, "next"));
+  const wait = await takeLimits(env, LIMITS.join(networkOf(request)));
+  if (wait > 0) return welcomePage(next, `Too many new accounts right now. ${waitText(wait)}`, 429, retryAfter(wait));
+  const key = await env.USER.get(env.USER.newUniqueId()).create();
+  return keyPage(key, next, (await openSession(env, key))!);
 }
 
 /** The session cookie for an account key, or null when the key is wrong. */
@@ -342,8 +351,11 @@ async function openSession(env: Env, key: string): Promise<Headers | null> {
 
 async function consentPage(request: Request, url: URL, env: Env, v: Visitor): Promise<Response> {
   try {
-    const auth = await env.OAUTH_PROVIDER.parseAuthRequest(request);
+    // Before anything is fetched or stored for the agent, so that takes more than a free account here.
     if ((await v.user.account(v.secret)).ford === "none") return redirect(`/ford?next=${encodeURIComponent(url.pathname + url.search)}`);
+    const wait = await takeLimits(env, LIMITS.consent(v.userId));
+    if (wait > 0) return messagePage("Too many agents at once", waitText(wait), 429, retryAfter(wait));
+    const auth = await env.OAUTH_PROVIDER.parseAuthRequest(request);
     const about = await env.OAUTH_PROVIDER.describeConsent(auth);
     const consent = await env.OAUTH_PROVIDER.beginConsent(auth);
     const name = clientName(about.clientName);
@@ -415,75 +427,5 @@ async function revokeGrants(env: Env, userId: string, agentId?: string): Promise
 
 async function deleteUser(env: Env, userId: string, user: DurableObjectStub<User>): Promise<void> {
   await user.destroy();
-  await registry(env).removeMember(userId);
   await revokeGrants(env, userId);
-}
-
-// ---- The owner's page
-
-async function adminPage(request: Request, env: Env, extra: Html | null = null): Promise<Response> {
-  const secret = cookie(request, ADMIN_COOKIE);
-  if (!secret || !(await registry(env).isAdmin(secret))) return adminLoginPage();
-  const csrf = hidden("csrf", await csrfOf(secret));
-  const { invites, members } = await registry(env).overview();
-  return page("Invites", html`
-<h1>Invites and members</h1>
-${extra}
-<section>
-<h2>Invite someone</h2>
-<form method="post" action="/admin/invite">${csrf}
-<label for="note">Who is it for? Only you see this.</label>
-<input id="note" name="note" type="text" maxlength="80" autocomplete="off" required>
-<button>Create invite code</button></form>
-</section>
-<section>
-<h2>Open invites</h2>
-${invites.length === 0 ? html`<p class="quiet">None.</p>` : html`<ul class="rows">${invites.map((i) => html`<li><div>${i.note}<br><span class="quiet small">expires in ${Math.max(1, Math.ceil((i.expiresAt - Date.now() / 1000) / 86_400))} days</span></div>
-<form method="post" action="/admin/cancel">${csrf}${hidden("id", i.id)}<button class="danger">Cancel</button></form></li>`)}</ul>`}
-</section>
-<section>
-<h2>Members</h2>
-${members.length === 0 ? html`<p class="quiet">Nobody has joined yet.</p>` : html`<ul class="rows">${members.map((m) => html`<li><div>${m.note}<br><span class="quiet small">joined ${ago(m.joinedAt)}</span></div>
-<form method="post" action="/admin/remove">${csrf}${hidden("id", m.userId)}<button class="danger">Remove and delete data</button></form></li>`)}</ul>`}
-</section>
-<form method="post" action="/admin/logout">${csrf}<button class="plain">Sign out</button></form>`);
-}
-
-const adminLoginPage = (problem: string | null = null, status = 200): Response => page("Owner", html`
-<h1>Owner sign-in</h1>
-${error(problem)}
-<section><form method="post" action="/admin/login">
-<label for="key">Admin key</label>
-<input id="key" name="key" type="password" autocomplete="current-password" required>
-<button>Sign in</button></form></section>`, { status });
-
-async function adminPost(request: Request, path: string, env: Env, form: Form): Promise<Response> {
-  const admin = registry(env);
-  if (path === "/admin/login") {
-    if (!(await admin.allow(`admin/${ipOf(request)}`, 10, 900))) return adminLoginPage("Too many tries. Wait 15 minutes.", 429);
-    const session = await admin.adminLogin(field(form, "key"));
-    return session ? redirect("/admin", setCookie(ADMIN_COOKIE, session, 12 * 3600)) : adminLoginPage("That key is wrong.", 403);
-  }
-  const secret = cookie(request, ADMIN_COOKIE);
-  if (!secret || !(await admin.isAdmin(secret)) || field(form, "csrf") !== (await csrfOf(secret))) return adminLoginPage("Sign in again. Nothing was changed.", 403);
-  switch (path) {
-    case "/admin/invite": {
-      const note = field(form, "note").trim().slice(0, 80) || "No name";
-      const code = await admin.createInvite(note);
-      return adminPage(request, env, html`<section class="notice"><h2>Invite code for ${note}</h2>
-<p>It works once, for 7 days, at ${env.PUBLIC_ORIGIN}. It is shown only now.</p><code class="secret">${code}</code></section>`);
-    }
-    case "/admin/cancel":
-      await admin.cancelInvite(field(form, "id"));
-      return redirect("/admin");
-    case "/admin/remove": {
-      const user = userStub(env, field(form, "id"));
-      if (user) await deleteUser(env, field(form, "id"), user);
-      return redirect("/admin");
-    }
-    case "/admin/logout":
-      await admin.adminLogout(secret);
-      return redirect("/admin", setCookie(ADMIN_COOKIE, "", 0));
-  }
-  return messagePage("Page not found", "There is nothing at this address.", 404);
 }

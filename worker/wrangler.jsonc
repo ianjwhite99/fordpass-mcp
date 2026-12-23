@@ -10,17 +10,17 @@
   "workers_dev": false,
   "preview_urls": false,
   "vars": { "PUBLIC_ORIGIN": "https://fordpass.dorne.dev" },
-  // TOKEN_KEY and ADMIN_KEY are added in the dashboard after the first deploy. Listing them as required
-  // here would make that deploy fail. Until they exist, the Worker answers every request with 503.
+  // TOKEN_KEY is added in the dashboard after the first deploy. Listing it as required here would make
+  // that deploy fail. Until it exists, the Worker answers every request with 503.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8961e6c23f8747aea25eac2fbb1c2151" }],
   "durable_objects": {
     "bindings": [
       { "name": "USER", "class_name": "User" },
-      { "name": "REGISTRY", "class_name": "Registry" }
+      { "name": "LIMITER", "class_name": "Limiter" }
     ]
   },
   // The free plan has only SQLite Durable Objects.
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User", "Registry"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User", "Limiter"] }],
   // Errors only. Invocation logs would record addresses and headers.
   "observability": { "enabled": true, "logs": { "invocation_logs": false } }
 }

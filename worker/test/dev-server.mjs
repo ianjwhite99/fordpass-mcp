@@ -6,12 +6,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const ADMIN_KEY = "test-admin-key-that-is-long-enough-1234";
-
 export async function startWorker(fordUrl, port = 8799) {
   const origin = `http://localhost:${port}`;
   const state = mkdtempSync(join(tmpdir(), "fordpass-worker-"));
-  const vars = { PUBLIC_ORIGIN: origin, FORD_TEST_SERVER: fordUrl, ADMIN_KEY, TOKEN_KEY: `test-${randomUUID()}` };
+  const vars = { PUBLIC_ORIGIN: origin, FORD_TEST_SERVER: fordUrl, TOKEN_KEY: `test-${randomUUID()}` };
   const args = ["wrangler", "dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--host", `localhost:${port}`, "--persist-to", state, "--show-interactive-dev-session=false"];
   for (const [k, v] of Object.entries(vars)) args.push("--var", `${k}:${v}`);
   const cwd = dirname(dirname(fileURLToPath(import.meta.url)));

@@ -204,7 +204,7 @@ export class User extends DurableObject<Env> {
     };
   }
 
-  /** For the user and the owner. The caller also revokes the OAuth grants. */
+  /** Deletes the account. The caller also revokes the OAuth grants. */
   async destroy(): Promise<void> {
     // Waits for a token refresh in progress, which would otherwise save the tokens again.
     await this.fordLock.run(() => this.ctx.storage.deleteAll());

@@ -5,7 +5,7 @@ export class DurableObject {
   constructor(protected readonly ctx: unknown, protected readonly env: unknown) {}
 }
 
-/** Imported by the OAuth library; the tests never create one. */
+/** Imported by the OAuth library, which the tests use without one. */
 export class WorkerEntrypoint extends DurableObject {}
 
 export function fakeState(id: string) {
@@ -33,5 +33,24 @@ export function fakeState(id: string) {
       transactionSync: (f: () => unknown) => f(),
       deleteAll: async () => void (db = new DatabaseSync(":memory:")),
     },
+  };
+}
+
+/** As much of Workers KV as the OAuth library uses, without expiry. */
+export function fakeKv() {
+  const items = new Map<string, { value: string; metadata: unknown }>();
+  return {
+    items,
+    get: async (key: string, options?: string | { type?: string }) => {
+      const value = items.get(key)?.value ?? null;
+      const type = typeof options === "string" ? options : options?.type;
+      return value !== null && type === "json" ? JSON.parse(value) : value;
+    },
+    put: async (key: string, value: string, options?: { metadata?: unknown }) => void items.set(key, { value, metadata: options?.metadata }),
+    delete: async (key: string) => void items.delete(key),
+    list: async ({ prefix = "" } = {}) => ({
+      keys: [...items].filter(([name]) => name.startsWith(prefix)).map(([name, { metadata }]) => ({ name, metadata })),
+      list_complete: true,
+    }),
   };
 }

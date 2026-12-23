@@ -26,22 +26,13 @@ export async function sameSecret(a: string, b: string): Promise<boolean> {
 
 /**
  * AES-256-GCM under a key derived for one user and one purpose. A sealed value moved to another user
- * or purpose does not open.
+ * or purpose does not open. `key` is any long random text: HKDF makes the real keys from it.
  */
 export class Vault {
   constructor(private readonly key: string, private readonly userId: string) {}
 
-  /** Whether `key` is 32 bytes in base64, as `openssl rand -base64 32` prints. */
-  static isKey(key: string | undefined): boolean {
-    try {
-      return key !== undefined && fromBase64(key.trim()).length === 32;
-    } catch {
-      return false;
-    }
-  }
-
   private async derive(purpose: string): Promise<CryptoKey> {
-    const master = await crypto.subtle.importKey("raw", fromBase64(this.key.trim()), "HKDF", false, ["deriveKey"]);
+    const master = await crypto.subtle.importKey("raw", utf8.encode(this.key.trim()), "HKDF", false, ["deriveKey"]);
     const info = utf8.encode(`fordpass-mcp/v1/${purpose}/${this.userId}`);
     return crypto.subtle.deriveKey(
       { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info },

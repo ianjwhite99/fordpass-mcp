@@ -5,14 +5,14 @@
   "compatibility_date": "2026-12-01",
   // Needed to look up agents that identify themselves with a URL.
   "compatibility_flags": ["global_fetch_strictly_public"],
-  // The account comes from CLOUDFLARE_ACCOUNT_ID or your login, never from this file.
+  // No account id: Cloudflare's build deploys to the account that owns it.
   "routes": [{ "pattern": "fordpass.dorne.dev", "custom_domain": true }],
   "workers_dev": false,
   "preview_urls": false,
   "vars": { "PUBLIC_ORIGIN": "https://fordpass.dorne.dev" },
-  "secrets": { "required": ["TOKEN_KEY", "ADMIN_KEY"] },
-  // No id: the first deploy creates the namespace.
-  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  // TOKEN_KEY and ADMIN_KEY are added in the dashboard after the first deploy. Listing them as required
+  // here would make that deploy fail. Until they exist, the Worker answers every request with 503.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8961e6c23f8747aea25eac2fbb1c2151" }],
   "durable_objects": {
     "bindings": [
       { "name": "USER", "class_name": "User" },

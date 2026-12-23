@@ -11,48 +11,78 @@ An invite-only, hosted version of the server in this repository, for the free Wo
 
 ## Deploy
 
-You need Node 24 or newer, and the Cloudflare account that has the `dorne.dev` zone. If `fordpass.dorne.dev` already has a DNS record, delete that first.
+Cloudflare builds and deploys this from GitHub, so you don't need anything on your own computer. The menus were checked against Cloudflare's docs on December 23, 2026, but nobody has run these steps yet.
 
-1. Install, and sign in to Cloudflare:
+Before you start:
 
-   ```sh
-   cd worker
-   npm ci
-   npx wrangler login
-   ```
+- Use the Cloudflare account that has the `dorne.dev` zone and the `fordpass-mcp-oauth` KV namespace. `wrangler.jsonc` refers to that namespace by its ID, which isn't secret.
+- `fordpass.dorne.dev` must not have a CNAME record yet. Look under **dorne.dev > DNS > Records**, and delete it if it is there and unused. The deploy creates the DNS record and the certificate.
 
-2. If your login has several accounts, choose the one with `dorne.dev`. `npx wrangler whoami` lists their IDs.
+### 1. Connect the repository
 
-   ```sh
-   export CLOUDFLARE_ACCOUNT_ID=the-account-id
-   ```
+1. In the Cloudflare dashboard, open **Workers & Pages** and select **Create application**, then **GitHub**.
+2. If GitHub asks, install the **Cloudflare Workers & Pages** app. Choose **Only select repositories** and pick `fordpass-mcp`.
+3. Select the `fordpass-mcp` repository and enter:
 
-3. Make the two secrets:
+   | Setting | Value |
+   |---|---|
+   | Project name | `fordpass-mcp`, the same as `name` in `wrangler.jsonc` |
+   | Production branch | `main` |
+   | Build command | Leave empty |
+   | Deploy command | `npx wrangler deploy` |
+   | Root directory | `worker` |
+   | API token | Let Cloudflare create one |
 
-   ```sh
-   umask 077
-   echo "TOKEN_KEY=$(openssl rand -base64 32)" > secrets.env
-   echo "ADMIN_KEY=$(openssl rand -hex 32)" >> secrets.env
-   ```
+4. Turn off builds for other branches if the page offers it.
+5. Select **Save and Deploy** and wait for the build to finish.
 
-   | Secret | Purpose |
+The site is now live, but it answers every request with "This server is not set up yet." (status 503) until it has both secrets.
+
+### 2. Add the secrets
+
+Make both values in a password manager: 64 random letters and digits, different for each. The server refuses anything under 32 characters. Keep them there, because Cloudflare never shows a secret again. Don't paste them into a chat or commit them.
+
+1. Open the `fordpass-mcp` Worker, then **Settings > Variables and Secrets > Add**. Don't use **Build variables and secrets**: the running Worker can't see those.
+2. Choose the type **Secret**, and add both:
+
+   | Name | Purpose |
    |---|---|
    | `TOKEN_KEY` | Encrypts Ford's tokens. If you lose or change it, everyone has to connect Ford again |
-   | `ADMIN_KEY` | Opens `/admin`, where you invite and remove people |
+   | `ADMIN_KEY` | Opens `/admin`, where you, and only you, invite and remove people |
 
-4. Deploy. The first time, this also creates the KV namespace, the Durable Objects, the DNS record and the certificate:
+3. Select **Deploy**. Later deploys keep the secrets.
 
-   ```sh
-   npx wrangler deploy --secrets-file secrets.env
-   ```
+### 3. Limit what starts a deploy
 
-   Wrangler writes the new namespace's `id` into `wrangler.jsonc`. Commit that; it isn't secret.
+Under **Settings > Build**:
 
-5. Save both secrets in your password manager, then delete `secrets.env`. Later deploys keep them, so `npm run deploy` is enough.
+- **Branch control:** the production branch is `main`, and **Enable Preview Builds** is off.
+- **Build watch paths:** include `worker/*`, so that changes to the Blood server don't deploy this one again.
 
-6. Open `https://fordpass.dorne.dev/admin`, sign in with `ADMIN_KEY`, and create an invite for yourself.
+From then on, every merge to `main` that changes `worker/` is deployed.
 
-To use another domain, change `routes` and `PUBLIC_ORIGIN` in `wrangler.jsonc`.
+### 4. Check it
+
+1. Open `https://fordpass.dorne.dev`. A certificate error in the first few minutes usually means that the certificate is still being issued.
+2. Open `https://fordpass.dorne.dev/admin` and sign in with `ADMIN_KEY`. Under **Invite someone**, enter who it is for and select **Create invite code**. Copy the code: it is shown only once, and works once, for 7 days.
+3. Use the invite yourself, as described under [Use](#use), and connect Ford from a computer.
+4. Ask your agent for the vehicle's status, and check it before you turn on any command.
+
+If connecting Ford or reading the status fails, stop. Trying again and again could get the Ford account locked.
+
+### If something goes wrong
+
+- **The build fails:** read its log in the Worker's **Deployments** tab, under **View build history**.
+- **"This server is not set up yet." doesn't go away:** the Worker's logs name the secret that is missing or too short.
+- **A merge doesn't start a build:** check the build watch paths.
+- **A release is bad:** roll back to the previous version under **Deployments**. This doesn't undo changes to stored data.
+- **You have to stop it now:** remove `fordpass.dorne.dev` under **Settings > Domains & Routes**. The next deploy would add it back, so disconnect the repository under **Settings > Build** too.
+
+To use another domain, change `routes` and `PUBLIC_ORIGIN` in `wrangler.jsonc`. For another Cloudflare account, create a KV namespace there and put its ID in `kv_namespaces`.
+
+The free plan includes 3,000 build minutes a month, one build at a time.
+
+Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/builds/), [build settings](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/), [secrets](https://developers.cloudflare.com/workers/configuration/secrets/), [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/).
 
 ## Use
 
@@ -93,6 +123,8 @@ The free plan also allows only 1,000 KV writes a day, which connecting agents an
 The server speaks MCP versions 2025-03-26 to 2025-11-25. Clients that support only 2026-07-28 or later can't use it.
 
 ## Test
+
+You need Node 24 or newer. Run `npm ci` in `worker/` first.
 
 ```sh
 npm run check    # types

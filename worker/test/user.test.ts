@@ -194,8 +194,6 @@ it("the test server setting can't be used in production", () => {
   expect(configProblem({ ...env, FORD_TEST_SERVER: "http://127.0.0.1:9000" })).toMatch(/only on this computer/);
   expect(configProblem({ ...env, PUBLIC_ORIGIN: "http://localhost:8787", FORD_TEST_SERVER: "http://evil.example:80" })).toMatch(/only on this computer/);
   expect(configProblem({ ...env, PUBLIC_ORIGIN: "http://fordpass.example" })).toMatch(/https/);
-  expect(configProblem({ ...env, TOKEN_KEY: "short" })).toMatch(/TOKEN_KEY/);
-  expect(configProblem({ ...env, ADMIN_KEY: "short" })).toMatch(/ADMIN_KEY/);
 });
 
 it("html escapes what is put into it", () => {

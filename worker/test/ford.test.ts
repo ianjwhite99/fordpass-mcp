@@ -124,8 +124,10 @@ describe("tokens", () => {
     expect(await new Vault(TOKEN_KEY, "bob").open("tokens", sealed)).toBeNull();
     expect(await new Vault(TOKEN_KEY, "alice").open("pending", sealed)).toBeNull();
     expect(await new Vault(Buffer.alloc(32, 8).toString("base64"), "alice").open("tokens", sealed)).toBeNull();
-    expect(Vault.isKey(TOKEN_KEY)).toBe(true);
-    for (const bad of [undefined, "", "short", "!".repeat(44)]) expect(Vault.isKey(bad)).toBe(false);
+    // Any long text is a key, not only base64.
+    const words = "Any long random text! From a password manager";
+    expect(await new Vault(words, "alice").open("tokens", await new Vault(` ${words}
+`, "alice").seal("tokens", 1))).toBe(1);
   });
 });
 

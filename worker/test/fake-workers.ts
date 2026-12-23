@@ -5,6 +5,9 @@ export class DurableObject {
   constructor(protected readonly ctx: unknown, protected readonly env: unknown) {}
 }
 
+/** Imported by the OAuth library; the tests never create one. */
+export class WorkerEntrypoint extends DurableObject {}
+
 export function fakeState(id: string) {
   let db = new DatabaseSync(":memory:");
   const background: Promise<unknown>[] = [];

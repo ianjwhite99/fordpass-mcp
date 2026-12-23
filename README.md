@@ -2,7 +2,7 @@
 
 A local [MCP](https://modelcontextprotocol.io) server, written in [Blood](https://github.com/anomalyco/blood), that lets an AI agent read your Ford's status through your own FordPass account. It can also lock, unlock, remote start and so on, but only the commands you allow, and only after you approve each one.
 
-To run it for several people on Cloudflare instead, with a sign-in page and invites, see [`worker/`](worker/README.md).
+To run it for several people on Cloudflare instead, with a sign-in page, see [`worker/`](worker/README.md).
 
 > [!WARNING]
 > **This uses Ford's private app API, not a supported one.** Ford can change or block it at any time, and using it may break FordPass's terms. ha-fordpass, the project this is based on, warns that Ford may lock an account that uses the API this way, which would lock you out of the FordPass app too. Don't let an agent poll it. ha-fordpass recommends using a separate FordPass account.

@@ -2,13 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { configProblem, type Env } from "../src/env";
 import { FetchNet } from "../src/ford/net";
 import { html } from "../src/html";
-import { Registry } from "../src/registry";
+import { Limiter, networkOf } from "../src/limits";
 import { User } from "../src/user";
 import { FakeNet } from "./fake-net";
 import { fakeState } from "./fake-workers";
 
 const VIN = "1FTFW1ED5NFA00001";
-const env = { PUBLIC_ORIGIN: "https://fordpass.example", TOKEN_KEY: Buffer.alloc(32, 7).toString("base64"), ADMIN_KEY: "k".repeat(40) } as Env;
+const env = { PUBLIC_ORIGIN: "https://fordpass.example", TOKEN_KEY: Buffer.alloc(32, 7).toString("base64") } as Env;
 const ALL = ["lock_vehicle", "refresh_vehicle"];
 
 let net: FakeNet;
@@ -164,32 +164,27 @@ it("disconnecting Ford and deleting the account remove the tokens", async () => 
   expect(state.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
 });
 
-it("invites work once and for 7 days", async () => {
-  const r = new Registry(fakeState("registry") as unknown as DurableObjectState, env);
-  const code = await r.createInvite("Ann");
-  expect(await r.redeem("fpi_wrong", "u0")).toBe(false);
-  // Each call hashes the code first, so either one can get to the invite first.
-  const [first, second] = await Promise.all([r.redeem(code, "u1"), r.redeem(code, "u2")]);
-  expect([first, second].filter(Boolean)).toHaveLength(1);
-  const winner = first ? "u1" : "u2";
-  const old = await r.createInvite("Ben");
-  later(7 * 86_400);
-  expect(await r.redeem(old, "u3")).toBe(false);
-  expect(r.overview()).toMatchObject({ invites: [], members: [{ userId: winner, note: "Ann" }] });
+it("a use counts against all of its limits or none of them", () => {
+  const limiter = new Limiter(fakeState("limits") as unknown as DurableObjectState, env);
+  const one = { key: "one", max: 2, windowS: 60 };
+  const total = { key: "total", max: 3, windowS: 600 };
+  expect([1, 2, 3].map(() => limiter.take([one, total]))).toEqual([0, 0, 60]);
+  // The refused use did not count, so the total has room for exactly one more.
+  expect([1, 2].map(() => limiter.take([{ ...one, key: "other" }, total]))).toEqual([0, 600]);
+  later(59);
+  expect(limiter.take([one])).toBe(1);
+  later(1);
+  expect(limiter.take([one])).toBe(0);
+  expect(limiter.take([one, total])).toBe(540);
 });
 
-it("the owner's key and sessions are checked, and tries are counted", async () => {
-  const r = new Registry(fakeState("registry") as unknown as DurableObjectState, env);
-  expect(await r.adminLogin("wrong")).toBeNull();
-  const s = (await r.adminLogin(env.ADMIN_KEY))!;
-  expect(await r.isAdmin(s)).toBe(true);
-  expect(await r.isAdmin("")).toBe(false);
-  later(12 * 3600);
-  expect(await r.isAdmin(s)).toBe(false);
-  expect([1, 2, 3].map(() => r.allow("ip", 2, 60))).toEqual([true, true, false]);
-  expect(r.allow("other", 2, 60)).toBe(true);
-  later(60);
-  expect(r.allow("ip", 2, 60)).toBe(true);
+it("an IPv6 sender is limited by its /64, however the address is written", () => {
+  const from = (ip: string) => networkOf(new Request("https://fordpass.example", { headers: { "CF-Connecting-IP": ip } }));
+  expect(from("203.0.113.1")).toBe("203.0.113.1");
+  expect(from("2001:db8:0:1::5")).toBe("2001:db8:0:1");
+  expect(from("2001:0DB8:0000:0001:ffff:0:0:9")).toBe("2001:db8:0:1");
+  expect(from("2001:db8::9")).toBe("2001:db8:0:0");
+  expect(from("2001:db8:0:2::5")).not.toBe(from("2001:db8:0:1::5"));
 });
 
 it("the test server setting can't be used in production", () => {

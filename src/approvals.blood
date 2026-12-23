@@ -1,0 +1,61 @@
+/// One-time approvals, for MCP clients that can't ask the user. `fordpass-mcp approve` makes one in a
+/// terminal and prints its code; the agent only gets the code if the user passes it on.
+namespace fordpass.approvals
+
+const FILE: str = "approval.json"
+const LOCK_FILE: str = "approval.lock"
+pub const MAX_AGE_S: i64 = 300
+
+/// Only the code's hash is kept, so reading this file does not reveal the code.
+@derive(std.Json)
+priv struct Approval {
+    tool: str
+    vin: str
+    code_sha256: str
+    expires_at: i64
+}
+
+priv fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000_000 }
+
+priv fn hash(code: str) -> str { std.enc.base64_str(std.crypto.sha256(std.text.upper(code.trim())), .UrlNoPad) }
+
+/// Approves one call of `tool` for `vin`, replacing any earlier approval, and returns its code.
+pub fn create(dir: str, tool: str, vin: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { fordpass.store.StoreError } {
+    let raw = std.sys.Random.bytes(10) catch { std.os.Errno { .. } => fail fordpass.store.StoreError { why: "the system gave no random numbers" } }
+    let code = std.text.upper(std.enc.hex_str(raw))
+    let a = Approval { tool: tool.clone(), vin: vin.clone(), code_sha256: hash(code), expires_at: now_s() + MAX_AGE_S }
+    fordpass.store.locked(dir, LOCK_FILE) { => fordpass.store.write(dir, FILE, std.json.encode(a))? }?
+    code
+}
+
+/// Whether `code` approves this call. Any try uses the approval up, so a code works once and can't be
+/// guessed at.
+pub fn take(dir: str, tool: str, vin: str, code: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { fordpass.store.StoreError } {
+    fordpass.store.locked(dir, LOCK_FILE) { =>
+        let .Some(text) = fordpass.store.read(dir, FILE)? else { return false }
+        fordpass.store.remove(dir, FILE)?
+        let a = std.json.decode<Approval>(text) catch { std.json.Bad { .. } => return false }
+        a.tool == tool && a.vin == vin && a.code_sha256 == hash(code) && now_s() < a.expires_at
+    }?
+}
+
+test "a code works once, for one tool and vehicle, for five minutes" {
+    provide { std.sys.MemFs } { provide { std.sys.Clock.Test, std.sys.Random.Live } {
+        let car = "1FTFW1E50NFA00001"
+        assert !take("/d/state", "unlock_vehicle", car, "")?
+        let code = create("/d/state", "unlock_vehicle", car)?
+        assert code.len() == 20
+        assert !(fordpass.store.read("/d/state", FILE)? ?? code).contains(code)
+        assert take("/d/state", "unlock_vehicle", car, " ${std.text.lower(code)}\n")?
+        assert !take("/d/state", "unlock_vehicle", car, code)?
+        for (tool, vin, wait_s) in [("remote_start", car.clone(), 0i64), ("unlock_vehicle", "1FTFW1E50NFA00002", 0), ("unlock_vehicle", car.clone(), 300)] {
+            let next = create("/d/state", "unlock_vehicle", car)?
+            std.sys.Clock.Test.advance(std.time.seconds(wait_s))
+            assert !take("/d/state", tool, vin, next)?
+        }
+        // One wrong guess uses the approval up.
+        let guessed = create("/d/state", "unlock_vehicle", car)?
+        assert !take("/d/state", "unlock_vehicle", car, "0000")?
+        assert !take("/d/state", "unlock_vehicle", car, guessed)?
+    } }
+}

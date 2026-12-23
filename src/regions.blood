@@ -1,0 +1,62 @@
+/// FordPass regions. The table is from ha-fordpass `const.py` (Apache-2.0, see NOTICE).
+namespace fordpass.regions
+
+pub const OAUTH_ID: str = "4566605f-43a7-400a-946e-89cc9fdb0bd7"
+pub const CLIENT_ID: str = "09852200-05fd-41f6-8c21-d36d3497dc64"
+
+const APP_NORTH_AMERICA: str = "BFE8C5ED-D687-4C19-A5DD-F92CDFC4503A"
+const APP_EUROPE: str = "667D773E-1BDC-4139-8AD0-2B16474E8DC7"
+const APP_ASIA_PACIFIC: str = "39CD6590-B1B9-42CB-BEF9-0DC1FDB96260"
+const APP_AFRICA: str = "71AA9ED7-B26B-4C15-835E-9F35CC238561"
+const APP_LINCOLN: str = "45133B88-0671-4AAF-B8D1-99E684ED4E45"
+
+pub struct Region {
+    pub key: str
+    pub app_id: str
+    pub locale: str
+    pub login_url: str
+    pub country: str
+    /// `fordapp`, or `lincolnapp` for Lincoln.
+    pub scheme: str = "fordapp"
+    pub policy: str = "B2C_1A_SignInSignUp_"
+}
+
+/// Brazil and Argentina are left out: ha-fordpass marks both as not working.
+pub fn find(key: str) -> Option<Region> {
+    let ford = "https://login.ford.com"
+    match key {
+        "usa" => .Some(Region { key: "usa", app_id: APP_NORTH_AMERICA, locale: "en-US", login_url: ford, country: "USA" }),
+        "can" => .Some(Region { key: "can", app_id: APP_NORTH_AMERICA, locale: "en-CA", login_url: ford, country: "CAN" }),
+        "mex" => .Some(Region { key: "mex", app_id: APP_NORTH_AMERICA, locale: "es-MX", login_url: ford, country: "MEX" }),
+        "gbr" => .Some(Region { key: "gbr", app_id: APP_EUROPE, locale: "en-GB", login_url: "https://login.ford.co.uk", country: "GBR" }),
+        "deu" => .Some(Region { key: "deu", app_id: APP_EUROPE, locale: "de-DE", login_url: "https://login.ford.de", country: "DEU" }),
+        "fra" => .Some(Region { key: "fra", app_id: APP_EUROPE, locale: "fr-FR", login_url: ford, country: "FRA" }),
+        "ita" => .Some(Region { key: "ita", app_id: APP_EUROPE, locale: "it-IT", login_url: ford, country: "ITA" }),
+        "esp" => .Some(Region { key: "esp", app_id: APP_EUROPE, locale: "es-ES", login_url: ford, country: "ESP" }),
+        "nld" => .Some(Region { key: "nld", app_id: APP_EUROPE, locale: "nl-NL", login_url: ford, country: "NLD" }),
+        "prt" => .Some(Region { key: "prt", app_id: APP_EUROPE, locale: "pt-PT", login_url: ford, country: "PRT" }),
+        "dnk" => .Some(Region { key: "dnk", app_id: APP_EUROPE, locale: "da-DK", login_url: ford, country: "DNK" }),
+        "nor" => .Some(Region { key: "nor", app_id: APP_EUROPE, locale: "no-NO", login_url: "https://login.ford.no", country: "NOR" }),
+        "pol" => .Some(Region { key: "pol", app_id: APP_EUROPE, locale: "pl-PL", login_url: "https://login.ford.pl", country: "POL" }),
+        "rest_of_europe" => .Some(Region { key: "rest_of_europe", app_id: APP_EUROPE, locale: "en-GB", login_url: ford, country: "GBR" }),
+        "aus" => .Some(Region { key: "aus", app_id: APP_ASIA_PACIFIC, locale: "en-AU", login_url: ford, country: "AUS" }),
+        "nzl" => .Some(Region { key: "nzl", app_id: APP_ASIA_PACIFIC, locale: "en-NZ", login_url: ford, country: "NZL" }),
+        "zaf" => .Some(Region { key: "zaf", app_id: APP_AFRICA, locale: "en-ZA", login_url: ford, country: "ZAF" }),
+        "lincoln_usa" => .Some(Region {
+            key: "lincoln_usa", app_id: APP_LINCOLN, locale: "en-US", login_url: "https://login.lincoln.com", country: "USA",
+            scheme: "lincolnapp", policy: "B2C_1A_SignInSignUp_Lincoln_"
+        }),
+        _ => .None
+    }
+}
+
+/// `{login_url}/{oauth id}/{policy}{locale}/oauth2/v2.0/{leaf}`; `leaf` is `authorize` or `token`.
+pub fn Region.oauth_url(r: Region, leaf: str) -> str {
+    "${r.login_url}/$OAUTH_ID/${r.policy}${r.locale}/oauth2/v2.0/$leaf"
+}
+
+test "regions resolve and unknown keys do not" {
+    let .Some(r) = find("lincoln_usa") else { assert false; return }
+    assert r.oauth_url("token") == "https://login.lincoln.com/4566605f-43a7-400a-946e-89cc9fdb0bd7/B2C_1A_SignInSignUp_Lincoln_en-US/oauth2/v2.0/token"
+    assert find("bra").is_none()
+}

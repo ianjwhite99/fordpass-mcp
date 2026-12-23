@@ -1,0 +1,16 @@
+/// FordPass MCP server: a local stdio MCP server for a FordPass account.
+///
+/// `ffi` binds the system libcurl (which uses the audited system OpenSSL) for every HTTPS and
+/// websocket request, because Blood's own TLS is unaudited. Nothing here compiles C code.
+Package {
+    name: "fordpass"
+    version: "0.1.0"
+    toolchain: "0.0.19"
+    src: "src"
+    entry: "fordpass.main"
+    deps: [Dep { name: "jsonrpc", source: .Blood, caps: [] }]
+    ffi: Ffi {
+        symbols: ["curl_*", "fmemopen", "fclose", "fflush", "ftell", "fread", "rewind", "umask"]
+        common: Link { libs: ["curl"] }
+    }
+}

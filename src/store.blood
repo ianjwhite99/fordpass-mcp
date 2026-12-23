@@ -1,0 +1,81 @@
+/// Owner-only files in the data directory. Secrets are never written to a file others can read:
+/// the mode is checked on the open, still empty file.
+namespace fordpass.store
+
+@derive(Eq, Show)
+pub struct StoreError { pub why: str }
+
+const MAX_FILE: u64 = 262144
+
+/// A mode of 0 is a file system without permissions, such as `MemFs` in tests.
+priv fn is_private(mode: u16) -> bool { mode & 63 == 0 }
+
+/// Creates `dir` (0700) if it is missing, and refuses a symlink or one that others can open.
+pub fn prepare(dir: str) needs { std.sys.Fs } fails { StoreError } {
+    try {
+        if !std.sys.Fs.exists(dir)? {
+            let parent = std.path.parent(dir) ?? "/"
+            std.sys.Fs.make_dir_all(parent)?
+            std.sys.Fs.create_dir_mode(dir, 448)?
+        }
+        let st = std.sys.Fs.lstat(dir)?
+        if !(st.kind is .Dir) { fail StoreError { why: "$dir must be a real directory, not a link" } }
+        if !is_private(st.mode) { fail StoreError { why: "$dir is open to other users; run chmod 700 on it" } }
+    } catch {
+        std.sys.IoError { path, .. } => fail StoreError { why: "cannot prepare $path" }
+        StoreError { why } => fail StoreError { why }
+    }
+}
+
+/// Runs `f` while no other server process runs one under the same lock. Never nest two calls with the
+/// same `name`: the inner one would wait forever. The lock file is always empty.
+pub fn locked<R>(dir: str, name: str, f: () -> R from { f } fails E) -> R needs { std.sys.Fs } fails { StoreError, E } {
+    prepare(dir)?
+    try { std.sys.Fs.with_lock(std.path.join(dir, name), .Exclusive, f)? } catch {
+        std.sys.IoError { .. } => fail StoreError { why: "cannot lock $name in $dir" }
+        _ => ?
+    }
+}
+
+/// The file's text, or `.None` if it does not exist. Refuses a file others can read, and symlinks.
+pub fn read(dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(dir, name)
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        if !is_private(std.sys.Fs.lstat(path)?.mode) { fail StoreError { why: "$path is readable by other users; run chmod 600 on it" } }
+        .Some(std.sys.Fs.read_regular_bounded_nofollow(path, MAX_FILE)?.to_str()?)
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail StoreError { why: "cannot read $path" }
+        StoreError { why } => fail StoreError { why }
+    }
+}
+
+/// Replaces the file atomically with one only its owner can read.
+pub fn write(dir: str, name: str, text: str) needs { std.sys.Fs } fails { StoreError } {
+    prepare(dir)?
+    let path = std.path.join(dir, name)
+    let tmp = "$path.new"
+    try {
+        if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+        write_private(tmp, text)?
+        std.sys.Fs.rename(tmp, path)?
+    } catch {
+        std.sys.IoError { .. } => fail StoreError { why: "cannot write $path" }
+        StoreError { why } => fail StoreError { why }
+    }
+}
+
+priv fn write_private(tmp: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, StoreError } {
+    let fd = std.sys.Fs.open(tmp, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if !is_private(std.sys.Fs.stat_fd(fd)?.mode) { fail StoreError { why: "$tmp would be readable by other users (the umask must be 077)" } }
+    std.sys.Fs.write_all(fd, text)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+pub fn remove(dir: str, name: str) needs { std.sys.Fs } fails { StoreError } {
+    let path = std.path.join(dir, name)
+    try {
+        if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? }
+    } catch { std.sys.IoError { .. } => fail StoreError { why: "cannot delete $path" } }
+}

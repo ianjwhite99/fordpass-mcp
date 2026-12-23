@@ -373,6 +373,23 @@ it.each<[string, object, string[]]>([
   expect(net.count("/commands")).toBe(locks ? 2 : 0);
 });
 
+it("an account that pull request #10 already set to allow keeps the ask and off chosen since then", async () => {
+  // What #10 did to an account from before, with its column and its value written out: they are in live accounts.
+  state.storage.sql.exec("ALTER TABLE account DROP COLUMN allowed_once");
+  state.storage.sql.exec("ALTER TABLE account ADD COLUMN allowed_once INTEGER NOT NULL DEFAULT 1");
+  const all = Object.fromEntries(Object.keys((await user.account(session)).commands).map((name) => [name, "allow"]));
+  // Then the user chose these on its settings page, which saves every command.
+  const chosen = { ...all, lock_vehicle: "ask", unlock_vehicle: "off" };
+  state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(chosen));
+  for (let i = 0; i < 2; i++) {
+    const updated = restart();
+    expect((await updated.account(session)).commands).toEqual(chosen);
+    expect(await updated.agentCall(agent, "lock_vehicle", {}, true)).toHaveProperty("question");
+    expect(await updated.agentCall(agent, "unlock_vehicle", {}, true)).toMatchObject({ isError: true, text: expect.stringMatching(/turned off/) });
+  }
+  expect(net.count("/commands")).toBe(0);
+});
+
 it("a new account's choices survive a restart, and a disconnected agent is refused though commands are allowed", async () => {
   expect((await restart().account(session)).commands).toMatchObject({ lock_vehicle: "ask", unlock_vehicle: "off" });
   await user.setCommands(session, { lock_vehicle: "allow" });

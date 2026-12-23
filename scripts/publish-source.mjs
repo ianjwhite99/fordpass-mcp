@@ -1,12 +1,12 @@
 /**
  * Puts the source code that is about to be deployed into .public, which the Worker serves:
- * `source.json` for the pages at /source, and `source.git` for `git clone`.
+ * `source.json` and `source-text` for the pages at /source, and `source.git` for `git clone`.
  *
  * Wrangler runs this before every build. Only files that Git tracks are published, so local settings stay private,
  * and the repository has a single commit, so the history and its authors do too.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,9 +23,13 @@ const date = git(["show", "-s", "--format=%cI", "HEAD"]).trim();
 const changed = git(["status", "--porcelain", "--untracked-files=no"]).trim() !== "";
 
 rmSync(out, { recursive: true, force: true });
-mkdirSync(out, { recursive: true });
-const contents = Object.fromEntries(files.map((f) => [f, readFileSync(join(root, f), "utf8")]));
-writeFileSync(join(out, "source.json"), JSON.stringify({ commit, changed, files: contents }));
+for (const f of files) {
+  // `.txt`, so that a browser shows it as text, whatever it is.
+  const copy = join(out, "source-text", `${f}.txt`);
+  mkdirSync(dirname(copy), { recursive: true });
+  copyFileSync(join(root, f), copy);
+}
+writeFileSync(join(out, "source.json"), JSON.stringify({ commit, changed, files }));
 
 // The same files give the same commit, whoever builds it. Nothing of this computer's Git settings goes into it.
 const who = { NAME: "FordPass MCP", EMAIL: "source@localhost", DATE: date };

@@ -7,7 +7,7 @@ interface Source {
   commit: string;
   /** Whether the files were changed after that commit. */
   changed: boolean;
-  files: Record<string, string>;
+  files: string[];
 }
 
 /** It never changes within a version, so it is read once. */
@@ -29,8 +29,10 @@ export async function sourcePage(path: string, env: Env): Promise<Response> {
   const s = await load(env);
   if (path === "/source") return overview(s, env);
   const name = path.slice("/source/".length);
-  const text = Object.hasOwn(s.files, name) ? s.files[name] : undefined;
-  if (text === undefined) return page("Page not found", html`<p>There is no such file.</p><p><a class="button plain" href="/source">See all files</a></p>`, { status: 404 });
+  if (!s.files.includes(name)) return page("Page not found", html`<p>There is no such file.</p><p><a class="button plain" href="/source">See all files</a></p>`, { status: 404 });
+  // The free plan allows 10 ms of CPU time a request, which a page with thousands of links could exceed.
+  if (name === "package-lock.json") return redirect(`/source-text/${name}.txt`);
+  const text = await (await env.ASSETS.fetch(`${env.PUBLIC_ORIGIN}/source-text/${name}.txt`)).text();
   return page(name, html`
 <p><a href="/source">All files</a></p>
 <section class="code"><pre tabindex="0" aria-label="${name}"><code>${lines(text)}</code></pre></section>`, { wide: true });
@@ -41,7 +43,7 @@ const lines = (text: string): Html[] => text.replace(/\n$/, "").split("\n").map(
 
 function overview(s: Source, env: Env): Response {
   const { id, timestamp } = env.VERSION;
-  const folders = Map.groupBy(Object.keys(s.files), (name) => name.slice(0, name.lastIndexOf("/") + 1));
+  const folders = Map.groupBy(s.files, (name) => name.slice(0, name.lastIndexOf("/") + 1));
   return page("Source code", html`
 <section>
 <h2>Running now</h2>
@@ -59,7 +61,7 @@ ${id && html`<div><dt>Cloudflare version</dt><dd class="quiet"><code>${id}</code
 </section>
 <section>
 <h2>Where to look first</h2>
-<ul class="rows">${HIGHLIGHTS.filter(([name]) => Object.hasOwn(s.files, name)).map(([name, why]) => html`<li><div><a href="/source/${name}"><code>${name}</code></a><br><span class="quiet small">${why}</span></div></li>`)}</ul>
+<ul class="rows">${HIGHLIGHTS.filter(([name]) => s.files.includes(name)).map(([name, why]) => html`<li><div><a href="/source/${name}"><code>${name}</code></a><br><span class="quiet small">${why}</span></div></li>`)}</ul>
 </section>
 <section>
 <h2>All files</h2>

@@ -157,6 +157,10 @@ step("the code it runs can be read and cloned by anyone, without the history", a
   for (const path of ["/source/nothing", "/source/__proto__", "/source/.dev.vars", "/source/.git/config"]) assert.equal((await browser.get(path)).status, 404);
   assert.equal((await browser.request("/source.git")).location, "/source");
 
+  const lock = await browser.get("/source/package-lock.json");
+  assert.match(lock.headers.get("Content-Type"), /^text\/plain/);
+  assert.equal(lock.text, readFileSync(join(root, "package-lock.json"), "utf8"));
+
   const copy = join(mkdtempSync(join(tmpdir(), "fordpass-clone-")), "copy");
   const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   git("clone", "--quiet", `${origin}/source.git`, copy);

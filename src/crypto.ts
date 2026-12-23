@@ -63,3 +63,49 @@ export class Vault {
     }
   }
 }
+
+/**
+ * What is stored for someone who holds a secret that is not stored: a browser or an agent. Anyone can encrypt for
+ * them with `publicKey`, and only their secret opens it, because it is what `privateKey` is sealed with.
+ */
+export interface Holder {
+  publicKey: string;
+  privateKey: string;
+}
+
+const X25519 = { name: "X25519" };
+
+async function newKeyPair(): Promise<{ publicKey: string; privateKey: CryptoKey }> {
+  const pair = (await crypto.subtle.generateKey(X25519, true, ["deriveBits"])) as CryptoKeyPair;
+  return { publicKey: base64url(new Uint8Array((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer)), privateKey: pair.privateKey };
+}
+
+/** The key that a sender's one-time pair and a holder's pair have in common. Both public keys go into it, so it fits no others. */
+async function sharedVault(mine: CryptoKey, theirs: string, sender: string, holder: string, owner: string): Promise<Vault> {
+  const theirKey = await crypto.subtle.importKey("raw", fromBase64(theirs), X25519, false, []);
+  // Cloudflare's types call this field `$public`, but its runtime takes the standard name.
+  const bits = await crypto.subtle.deriveBits({ name: "X25519", public: theirKey } as unknown as SubtleCryptoDeriveKeyAlgorithm, mine, 256);
+  return new Vault(`${base64url(new Uint8Array(bits as ArrayBuffer))}.${sender}.${holder}`, owner);
+}
+
+export async function newHolder(secret: string, owner: string): Promise<Holder> {
+  const { publicKey, privateKey } = await newKeyPair();
+  const pkcs8 = base64url(new Uint8Array((await crypto.subtle.exportKey("pkcs8", privateKey)) as ArrayBuffer));
+  return { publicKey, privateKey: await new Vault(secret, owner).seal("holder", pkcs8) };
+}
+
+export async function sealFor(publicKey: string, owner: string, value: string): Promise<string> {
+  const once = await newKeyPair();
+  const vault = await sharedVault(once.privateKey, publicKey, once.publicKey, publicKey, owner);
+  return `${once.publicKey}.${await vault.seal("for holder", value)}`;
+}
+
+/** Null when `secret` isn't the holder's, or the value was sealed for someone else or changed. */
+export async function openAs(holder: Holder, secret: string, owner: string, sealed: string): Promise<string | null> {
+  const pkcs8 = await new Vault(secret, owner).open<string>("holder", holder.privateKey);
+  const at = sealed.indexOf(".");
+  if (pkcs8 === null || at < 0) return null;
+  const sender = sealed.slice(0, at);
+  const mine = await crypto.subtle.importKey("pkcs8", fromBase64(pkcs8), X25519, false, ["deriveBits"]);
+  return (await sharedVault(mine, sender, sender, holder.publicKey, owner)).open<string>("for holder", sealed.slice(at + 1));
+}

@@ -2,7 +2,7 @@
 
 Let an AI agent check your Ford and send it commands, through your own FordPass account.
 
-This is an [MCP](https://modelcontextprotocol.io) server that you host yourself. Ask your agent "Is the truck locked?" or "Start charging", and it uses your vehicle's data and commands to answer. It is written in TypeScript and runs on Cloudflare Workers' free plan.
+This is an [MCP](https://modelcontextprotocol.io) server that you can also host yourself. Ask your agent "Is the truck locked?" or "Start charging", and it uses your vehicle's data and commands to answer. It is written in TypeScript and runs on Cloudflare Workers' free plan.
 
 > [!IMPORTANT]
 > **This is not an official Ford service.** It isn't made by, affiliated with or endorsed by Ford Motor Company. It uses the private service behind the FordPass app, which Ford can change or block at any time. Ford could also lock an account that uses it, and then the FordPass app stops working for that account too. Use it at your own risk.
@@ -29,11 +29,11 @@ FordPass accounts from North America, Europe, Australia, New Zealand and South A
 
 ## Get started
 
-1. **Host it.** Follow [the deployment guide](docs/deploy.md). You need a Cloudflare account with a domain. Below, `fordpass.example.com` stands for your own address.
-2. **Add it to your agent.** The address is `https://fordpass.example.com/mcp`. For Claude Code:
+1. **Choose a server.** Use the one at `https://mcp.fordpass-mcp.workers.dev` if you [trust whoever runs it](#security), or [host your own](docs/deploy.md) and use its address instead.
+2. **Add it to your agent.** The address is `https://mcp.fordpass-mcp.workers.dev/mcp`. For Claude Code:
 
    ```sh
-   claude mcp add --transport http fordpass https://fordpass.example.com/mcp
+   claude mcp add --transport http fordpass https://mcp.fordpass-mcp.workers.dev/mcp
    ```
 
 3. **Sign in with Ford.** Your agent opens a page that takes you through it. [The steps are below](#sign-in-with-ford).
@@ -69,18 +69,25 @@ For a limit that holds for every agent, open your server's address in a browser 
 
 ## Security
 
-Whoever runs a server holds access that can unlock and start the vehicles of everyone who signs in to it. Sign in only to a server whose owner you trust, or run your own.
+Whoever runs a server could change it so that it takes over the vehicles of everyone who uses it. Sign in only to a server whose owner you trust, or run your own.
 
-- Ford's tokens are encrypted, with a separate key for each user, and are sent only to Ford and its vehicle service.
+- Whoever runs the server can't decrypt the saved Ford tokens. The key is held only by the user's signed-in browsers and connected agents. You still have to trust them to run this code unchanged, because the server uses a token in the clear while it talks to Ford.
+- Ford's tokens are sent only to Ford and its vehicle service.
 - Each user's data is kept apart from every other user's.
 - You can disconnect an agent, disconnect Ford or delete your data at any time.
 - Vehicle status, including location, is never stored.
+
+Every server shows the code it was built from at `/source`. To get a copy:
+
+```sh
+git clone https://github.com/ianjwhite99/fordpass-mcp.git
+```
 
 [How it works](docs/how-it-works.md) covers the design and its limits. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Develop
 
-You need Node 24 or newer.
+You need Node 24 or newer, and Git.
 
 ```sh
 npm ci
@@ -96,10 +103,12 @@ None of these contacts Ford or needs a Cloudflare account.
 |---|---|
 | `src/index.ts`, `src/env.ts` | Entry point, OAuth setup, settings check |
 | `src/mcp.ts`, `src/tools.ts` | MCP protocol and tool list |
+| `src/crypto.ts` | Encryption, and who can open what |
 | `src/user.ts` | One user's account, agents, commands and tokens |
 | `src/limits.ts`, `src/body.ts` | Rate and size limits |
 | `src/signin.ts` | Signing in with Ford |
 | `src/web.ts`, `src/html.ts` | The website |
+| `src/source.ts`, `scripts/publish-source.mjs` | The source code pages, and the copy for Git at `/source.git` |
 | `src/ford/` | Ford's sign-in and vehicle service |
 
 ## Credits and license

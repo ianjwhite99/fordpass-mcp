@@ -354,22 +354,6 @@ export class FordAuth {
     return postForm(this.net, url, fields);
   }
 
-  private postCat(home: Region, leaf: string, body: Record<string, string>): Promise<NetResponse> {
-    return post(this.net, `${CAT_URL}/${leaf}`, { "Content-Type": "application/json", "Application-Id": home.appId }, JSON.stringify(body));
-  }
-
-  /** The tokens for a sign-in that `redeemCode` finished. The Autonomic token is fetched when it is first needed. */
-  async firstTokens(home: Region, idp: string): Promise<Tokens> {
-    const r = await this.postCat(home, "cat-with-b2c-access-token", { idpToken: idp });
-    const g = grantFrom(r.body, this.now());
-    if (!g?.refresh) throw unavailable(`Ford gave no token (${failure(r)})`);
-    return {
-      region: home.key, ford: g.access, fordRefresh: g.refresh, fordExpiresAt: g.expiresAt,
-      autonomic: "", autonomicExpiresAt: 0,
-      rejections: 0, fordFailures: 0, fordRetryAt: 0, autonomicRejections: 0, autonomicFailures: 0, autonomicRetryAt: 0, ended: false,
-    };
-  }
-
   /**
    * Saves the new tokens before returning: Ford replaces the refresh token each time, so losing the
    * new one would end the session. Every failure is counted in storage, like those in `renewAutonomic`.
@@ -380,7 +364,7 @@ export class FordAuth {
     }
     let r: NetResponse;
     try {
-      r = await this.postCat(home, "cat-with-refresh-token", { refresh_token: t.fordRefresh });
+      r = await postCat(this.net, home, "cat-with-refresh-token", { refresh_token: t.fordRefresh });
     } catch (e) {
       await this.countFordFailure(t);
       throw e;
@@ -452,4 +436,20 @@ export class FordAuth {
     if (t.autonomicFailures >= MAX_FAILURES) t.autonomicRetryAt = this.now() + FAILURE_PAUSE_S;
     return this.store.save(t);
   }
+}
+
+function postCat(net: Net, home: Region, leaf: string, body: Record<string, string>): Promise<NetResponse> {
+  return post(net, `${CAT_URL}/${leaf}`, { "Content-Type": "application/json", "Application-Id": home.appId }, JSON.stringify(body));
+}
+
+/** The tokens for a sign-in that `redeemCode` finished. The Autonomic token is fetched when it is first needed. */
+export async function firstTokens(net: Net, home: Region, idp: string, now: number): Promise<Tokens> {
+  const r = await postCat(net, home, "cat-with-b2c-access-token", { idpToken: idp });
+  const g = grantFrom(r.body, now);
+  if (!g?.refresh) throw unavailable(`Ford gave no token (${failure(r)})`);
+  return {
+    region: home.key, ford: g.access, fordRefresh: g.refresh, fordExpiresAt: g.expiresAt,
+    autonomic: "", autonomicExpiresAt: 0,
+    rejections: 0, fordFailures: 0, fordRetryAt: 0, autonomicRejections: 0, autonomicFailures: 0, autonomicRetryAt: 0, ended: false,
+  };
 }

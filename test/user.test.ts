@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { sameText } from "../src/crypto";
-import { configProblem, type Env } from "../src/env";
+import { newHolder, openAs, sameText, sealFor, sha256, Vault } from "../src/crypto";
+import { type AgentAccess, configProblem, type Env } from "../src/env";
 import { FetchNet } from "../src/ford/net";
 import { html } from "../src/html";
 import { Limiter, networkOf } from "../src/limits";
@@ -17,7 +17,7 @@ let net: FakeNet;
 let state: ReturnType<typeof fakeState>;
 let user: User;
 let session: string;
-let agent: string;
+let agent: AgentAccess;
 
 const later = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
 const done = (type: string) => JSON.stringify({ _data: { states: { [type]: { commandId: "c", value: { toState: "SUCCESS" } } } } });
@@ -196,7 +196,7 @@ it("a code does nothing for a command turned off meanwhile, or a disconnected ag
   await user.setCommands(session, ASK);
   expect(await confirm(off)).toMatch(/did not approve/);
   const gone = await askInChat();
-  await user.removeAgent(session, agent);
+  await user.removeAgent(session, agent.id);
   expect(await user.agentCall(agent, "lock_vehicle", { vin: VIN, confirmation_code: gone }, false)).toBeNull();
   await settle();
   expect(net.count("/commands")).toBe(0);
@@ -218,12 +218,12 @@ it("a code can't stand in for the app's own question, nor the other way round", 
 it("an agent whose app could show the popup gets no code any more, and its older codes are worth nothing", async () => {
   const older = await askInChat();
   const chatOnly = await user.addAgent(session, "client2", "Chat only", "localhost", true);
-  await user.agentCanAsk(agent);
+  await user.agentCanAsk(agent.id);
   const refused = await use("lock_vehicle", {}, false);
   expect(refused).toEqual({ isError: true, text: expect.stringMatching(/^Nothing was sent\..*in a popup.*A yes in this chat doesn't count/) });
   expect(refused.text).not.toMatch(/confirmation_code|https?:|website|settings/);
   expect(await confirm(older)).toBe(refused.text);
-  const seen = async (who: string) => (await user.agentTools(who))!.filter((t) => t.popupOnly).map((t) => t.name);
+  const seen = async (who: AgentAccess) => (await user.agentTools(who.id))!.filter((t) => t.popupOnly).map((t) => t.name);
   expect([await seen(agent), await seen(chatOnly)]).toEqual([["lock_vehicle", "refresh_vehicle"], []]);
   await settle();
   expect(net.count("/commands")).toBe(0);
@@ -325,11 +325,11 @@ const modesOf = async (u: User, s: string) => [...new Set(Object.values((await u
 /** The same account after its object has started again, with this version's code. */
 const restart = () => new User(state as unknown as DurableObjectState, env);
 /** Locks the doors from an app that can show questions and from one that can't. Neither may be asked anything. */
-async function locksUnasked(u: User, agentId: string): Promise<void> {
+async function locksUnasked(u: User, agent: AgentAccess): Promise<void> {
   const before = net.count("/commands");
   for (const canAsk of [true, false]) {
     net.sockets.push([done("lock")]);
-    expect(await u.agentCall(agentId, "lock_vehicle", {}, canAsk)).toEqual({ isError: false, text: "Done: the vehicle confirmed lock_vehicle." });
+    expect(await u.agentCall(agent, "lock_vehicle", {}, canAsk)).toEqual({ isError: false, text: "Done: the vehicle confirmed lock_vehicle." });
   }
   expect(net.count("/commands")).toBe(before + 2);
 }
@@ -340,7 +340,7 @@ it("a new account sends every command without a question, with nothing set up", 
   if ("problem" in signedIn) throw new Error(signedIn.problem);
   const id = await fresh.addAgent(signedIn.secret, "client", "Agent", "localhost", true);
   expect(await modesOf(fresh, signedIn.secret)).toEqual(["allow"]);
-  const tools = (await fresh.agentTools(id))!.filter((t) => !t.readOnly);
+  const tools = (await fresh.agentTools(id.id))!.filter((t) => !t.readOnly);
   expect(tools).toHaveLength(9);
   expect(tools.filter((t) => t.asks)).toEqual([]);
   await locksUnasked(fresh, id);
@@ -358,7 +358,7 @@ it.each<[string, object, string[]]>([
   state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(saved));
   const migrated = restart();
   expect(Object.entries((await migrated.account(session)).commands).filter(([, mode]) => mode !== "off")).toEqual(allowed.map((name) => [name, "allow"]));
-  expect(await migrated.account(session)).toMatchObject({ ford: "connected", agents: [{ id: agent }] });
+  expect(await migrated.account(session)).toMatchObject({ ford: "connected", agents: [{ id: agent.id }] });
   const locks = allowed.includes("lock_vehicle");
   if (locks) await locksUnasked(migrated, agent);
   else expect(await migrated.agentCall(agent, "lock_vehicle", {}, true)).toMatchObject({ isError: true, text: expect.stringMatching(/turned off/) });
@@ -393,9 +393,9 @@ it("an account that pull request #10 already set to allow keeps the ask and off 
 it("a new account's choices survive a restart, and a disconnected agent is refused though commands are allowed", async () => {
   expect((await restart().account(session)).commands).toMatchObject({ lock_vehicle: "ask", unlock_vehicle: "off" });
   await user.setCommands(session, { lock_vehicle: "allow" });
-  await user.removeAgent(session, agent);
+  await user.removeAgent(session, agent.id);
   for (const u of [user, restart()]) {
-    expect(await u.agentTools(agent)).toBeNull();
+    expect(await u.agentTools(agent.id)).toBeNull();
     for (const canAsk of [true, false]) expect(await u.agentCall(agent, "lock_vehicle", {}, canAsk)).toBeNull();
   }
   expect(net.count("/commands")).toBe(0);
@@ -414,7 +414,7 @@ it("a choice that is unknown or missing turns the command off", async () => {
   expect(await chosen()).toEqual({ lock_vehicle: "allow" });
   expect((await use("unlock_vehicle")).text).toMatch(/turned off, so nothing was sent/);
   await user.setCommands(session, { lock_vehicle: "ask" });
-  const tools = (await user.agentTools(agent))!.filter((t) => !t.readOnly);
+  const tools = (await user.agentTools(agent.id))!.filter((t) => !t.readOnly);
   expect(tools.map((t) => t.name)).toEqual(["lock_vehicle"]);
   expect(tools[0]!.about).toContain("asked to approve");
 });
@@ -425,11 +425,11 @@ it("nothing is sent for a disconnected agent or a command turned off meanwhile",
   expect(await answer(off, "yes")).toMatch(/did not approve/);
   await user.setCommands(session, ASK);
   const gone = await ask();
-  await user.removeAgent(session, agent);
+  await user.removeAgent(session, agent.id);
   expect(await answer(gone, "yes")).toBe("disconnected");
   await settle();
   expect(net.count("/commands")).toBe(0);
-  expect(await user.agentTools(agent)).toBeNull();
+  expect(await user.agentTools(agent.id)).toBeNull();
   expect(await user.agentCall(agent, "vehicle_status", {}, true)).toBeNull();
 });
 
@@ -446,7 +446,7 @@ it("a command turned off while Ford is asked for the vehicles isn't sent", async
 
 it.each([
   ["turning it off", () => user.setCommands(session, {})],
-  ["disconnecting the agent", () => user.removeAgent(session, agent)],
+  ["disconnecting the agent", () => user.removeAgent(session, agent.id)],
   ["disconnecting Ford", () => user.fordDisconnect(session)],
   ["deleting the account", () => user.destroy()],
 ])("%s stops a command that still waits for new Ford tokens", async (_, stop) => {
@@ -585,7 +585,7 @@ it("signing in again keeps the account and the other browsers, and replaces Ford
   net.on("api/token/v2", [200, { access_token: "SECRETnewer", refresh_token: "SECRETrefresh2", expires_in: 31_000_000 }]);
   const other = await signIn();
   expect(other).not.toBe(session);
-  for (const s of [session, other]) expect(await user.account(s)).toMatchObject({ ford: "connected", commands: ASK, agents: [{ id: agent }] });
+  for (const s of [session, other]) expect(await user.account(s)).toMatchObject({ ford: "connected", commands: ASK, agents: [{ id: agent.id }] });
   await use("list_vehicles", {});
   expect(net.sent.at(-1)!.headers["auth-token"]).toBe("SECRETnewer");
   await user.logout(other);
@@ -593,7 +593,7 @@ it("signing in again keeps the account and the other browsers, and replaces Ford
   const third = await signIn();
   await user.logout(session, true);
   expect([await user.hasSession(session), await user.hasSession(third)]).toEqual([false, false]);
-  expect(await user.agentTools(agent)).not.toBeNull();
+  expect(await user.agentTools(agent.id)).not.toBeNull();
 });
 
 it("a Ford account signs in at most 10 times an hour, and a failed sign-in changes nothing", async () => {
@@ -649,6 +649,109 @@ it("deleting the account waits for a sign-in under way, so nothing of it stays",
   expect(state.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
 });
 
+/** Everything that is stored for the account. */
+const stored = (): string => ["account", "sessions", "agents", "requests", "vehicles", "holders"]
+  .map((table) => JSON.stringify(state.storage.sql.exec(`SELECT * FROM ${table}`).toArray())).join("\n");
+const holders = () => (state.storage.sql.exec("SELECT id, data_key FROM holders").toArray() as { id: string; data_key: string | null }[]);
+
+it("what is stored doesn't open Ford's tokens, even with TOKEN_KEY: that takes a secret that only a browser or an agent has", async () => {
+  await use("list_vehicles");
+  for (const secret of ["SECRET", session, agent.key, env.TOKEN_KEY]) expect(stored()).not.toContain(secret);
+  const sent = net.sent.length;
+  // All that whoever runs the server has: the ids, the hashes, the sealed keys and TOKEN_KEY.
+  const values = Object.values(state.storage.sql.exec("SELECT * FROM holders WHERE id = ?", agent.id).one() as Record<string, string>);
+  const other = await user.addAgent(session, "client2", "Other", "localhost", true);
+  for (const key of [...values, await sha256(session), env.TOKEN_KEY, "", other.key, session]) {
+    expect(await user.agentCall({ id: agent.id, key }, "list_vehicles", {}, true)).toEqual({ isError: true, text: expect.stringMatching(/No Ford account is connected/) });
+  }
+  expect(net.sent.length).toBe(sent);
+  // TOKEN_KEY is needed too.
+  const otherKey = new User(state as unknown as DurableObjectState, { ...env, TOKEN_KEY: "x".repeat(40) });
+  expect(await otherKey.agentCall(agent, "list_vehicles", {}, true)).toMatchObject({ isError: true });
+  expect(net.sent.length).toBe(sent);
+  for (const a of [agent, other]) expect(await restart().agentCall(a, "list_vehicles", {}, true)).toMatchObject({ isError: false });
+});
+
+it("a sealed value opens only for its holder, owner and secret", async () => {
+  const [a, b] = [await newHolder("secret a", "alice"), await newHolder("secret b", "alice")];
+  const sealed = await sealFor(a.publicKey, "alice", "key");
+  expect(await openAs(a, "secret a", "alice", sealed)).toBe("key");
+  expect(await openAs(a, "secret b", "alice", sealed)).toBeNull();
+  expect(await openAs(a, "secret a", "bob", sealed)).toBeNull();
+  expect(await openAs(b, "secret b", "alice", sealed)).toBeNull();
+  expect(await openAs({ ...a, publicKey: b.publicKey }, "secret a", "alice", sealed)).toBeNull();
+  expect(await openAs(a, "secret a", "alice", "nonsense")).toBeNull();
+  expect(await sealFor(a.publicKey, "alice", "key")).not.toBe(sealed);
+});
+
+it("a new sign-in changes the key and passes it on to every browser and agent that is still connected, and to no other", async () => {
+  const gone = await user.addAgent(session, "client2", "Gone", "localhost", true);
+  const old = holders();
+  expect(old).toHaveLength(3);
+  await user.removeAgent(session, gone.id);
+  const second = await signIn();
+  const now = holders();
+  expect(now.map((h) => h.id).sort()).toEqual([agent.id, await sha256(session), await sha256(second)].sort());
+  for (const h of now) expect(old.map((o) => o.data_key)).not.toContain(h.data_key);
+  // Each browser can connect an agent that works, also the one that didn't sign in last.
+  for (const [i, s] of [session, second].entries()) {
+    const added = await user.addAgent(s, `later${i}`, "Later", "localhost", true);
+    expect(await user.agentCall(added, "list_vehicles", {}, true)).toMatchObject({ isError: false });
+  }
+  await user.logout(second, true);
+  expect(holders()).toHaveLength(3);
+  await user.fordDisconnect(await signIn());
+  expect(holders().map((h) => h.data_key)).toEqual(Array(4).fill(null));
+  // An agent keeps its connection meanwhile, and works again after the next sign-in.
+  await signIn();
+  expect((await use("list_vehicles")).isError).toBe(false);
+});
+
+it("an agent that is connected during a sign-in gets the new key", async () => {
+  const ford = holdFord("api/token");
+  const signing = signIn();
+  await ford.reached;
+  const adding = user.addAgent(session, "client2", "Other", "localhost", true);
+  ford.release();
+  await signing;
+  expect(await user.agentCall(await adding, "list_vehicles", {}, true)).toMatchObject({ isError: false });
+});
+
+it("tokens renewed for an agent that is disconnected meanwhile are kept for the others", async () => {
+  net.on("oidc/token", [200, { access_token: "SECRETcar", expires_in: 3600 }]);
+  net.on("api/token/v2", [200, { access_token: "SECRETfirst", refresh_token: "SECRETrefresh1", expires_in: 3600 }], [200, { access_token: "SECRETsecond", refresh_token: "SECRETrefresh2", expires_in: 31_000_000 }]);
+  session = await signIn();
+  const other = await user.addAgent(session, "client2", "Other", "localhost", true);
+  later(3600);
+  const ford = holdFord("cat-with-refresh-token");
+  const call = user.agentCall(other, "list_vehicles", {}, true);
+  await ford.reached;
+  await user.removeAgent(session, other.id);
+  ford.release();
+  await call;
+  expect((await use("list_vehicles")).isError).toBe(false);
+  expect(net.sent.at(-1)!.headers["auth-token"]).toBe("SECRETsecond");
+  expect(net.count("cat-with-refresh-token")).toBe(1);
+});
+
+it("an account from when TOKEN_KEY alone opened the tokens loses them, and keeps its choices and history", async () => {
+  const waiting = await ask();
+  const chosen = (await user.account(session)).commands;
+  state.storage.sql.exec("DROP TABLE holders");
+  state.storage.sql.exec("UPDATE account SET ford_tokens = ?", await new Vault(env.TOKEN_KEY, "alice").seal("tokens", { ford: "SECRETford" }));
+  user = restart();
+  expect(state.storage.sql.exec("SELECT ford_tokens FROM account").one()).toEqual({ ford_tokens: null });
+  expect(await user.hasSession(session)).toBe(false);
+  expect(await user.agentTools(agent.id)).toBeNull();
+  for (let i = 0; i < 2; i++) {
+    session = await signIn();
+    user = restart();
+    expect(await user.account(session)).toMatchObject({ ford: "connected", commands: chosen, agents: [], requests: [{ id: waiting, state: "declined" }] });
+  }
+  agent = await user.addAgent(session, "client", "Agent", "localhost", true);
+  expect((await use("list_vehicles")).isError).toBe(false);
+});
+
 it("secrets are compared in full", () => {
   expect(sameText("abc", "abc")).toBe(true);
   for (const [a, b] of [["abc", "abd"], ["abc", "xbc"], ["abc", "ab"], ["ab", "abc"], ["", "a"], ["a", ""]] as const) expect(sameText(a, b)).toBe(false);
@@ -657,7 +760,7 @@ it("secrets are compared in full", () => {
 it("every website method refuses a session that is wrong, old or signed out", async () => {
   const calls = (s: string): Promise<unknown>[] => [
     user.logout(s), user.logout(s, true), user.account(s), user.fordDisconnect(s),
-    user.setCommands(s, ASK), user.addAgent(s, "c", "n", "h", false), user.removeAgent(s, agent),
+    user.setCommands(s, ASK), user.addAgent(s, "c", "n", "h", false), user.removeAgent(s, agent.id),
   ];
   const refused = async (s: string) => {
     for (const r of await Promise.allSettled(calls(s))) expect(r).toMatchObject({ status: "rejected", reason: { message: "no such session" } });
@@ -673,7 +776,7 @@ it("disconnecting Ford and deleting the account remove the tokens", async () => 
   await expect(ask()).rejects.toThrow("No Ford account");
   await user.destroy();
   expect(await user.hasSession(session)).toBe(false);
-  expect(await user.agentTools(agent)).toBeNull();
+  expect(await user.agentTools(agent.id)).toBeNull();
   expect(state.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
 });
 

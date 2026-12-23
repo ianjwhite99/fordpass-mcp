@@ -30,6 +30,11 @@ export const LIMITS = {
     { key: `register/day/${from}`, max: 50, windowS: DAY_S },
     { key: "register", max: 200, windowS: DAY_S },
   ],
+  /** The part of `token` that is known before the connection is looked up. */
+  tokenNetwork: (from: string): Limit[] => [
+    { key: `token/${from}`, max: 300, windowS: 600 },
+    { key: `token/day/${from}`, max: 600, windowS: DAY_S },
+  ],
   /**
    * `grant` is the existing connection that the request is about, or null. A normal agent renews its
    * access about 6 times a day. The total counts only requests about no connection. Connected agents
@@ -37,8 +42,7 @@ export const LIMITS = {
    * writes, though, so all agents of one user share a limit.
    */
   token: (from: string, grant: string | null): Limit[] => [
-    { key: `token/${from}`, max: 300, windowS: 600 },
-    { key: `token/day/${from}`, max: 600, windowS: DAY_S },
+    ...LIMITS.tokenNetwork(from),
     ...(grant
       ? [{ key: `grant/${grant}`, max: 20, windowS: DAY_S }, { key: `grants/${grant.split(":")[0]}`, max: 80, windowS: DAY_S }]
       : [{ key: "token/unknown", max: 2000, windowS: DAY_S }]),
@@ -76,14 +80,21 @@ export class Limiter extends DurableObject<Env> {
     `);
   }
 
-  /** Counts one use against all the limits and returns 0, or counts nothing and returns the seconds to wait. */
-  take(limits: Limit[]): number {
+  /** The seconds to wait until none of the limits is reached, or 0. Counts nothing. */
+  waitFor(limits: Limit[]): number {
     const now = Math.floor(Date.now() / 1000);
     let wait = 0;
     for (const { key, max } of limits) {
       const row = this.sql.exec<{ count: number; resets_at: number }>("SELECT count, resets_at FROM hits WHERE key = ? AND resets_at > ?", key, now).toArray()[0];
       if (row && row.count >= max) wait = Math.max(wait, row.resets_at - now);
     }
+    return wait;
+  }
+
+  /** Counts one use against all the limits and returns 0, or counts nothing and returns the seconds to wait. */
+  take(limits: Limit[]): number {
+    const now = Math.floor(Date.now() / 1000);
+    const wait = this.waitFor(limits);
     // Nothing is written or deleted once a limit is reached, so a flood can't use up the free plan's writes.
     if (wait > 0) return wait;
     this.sql.exec("DELETE FROM hits WHERE resets_at <= ?", now);

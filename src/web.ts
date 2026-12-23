@@ -8,6 +8,7 @@ import { findRegion, REGIONS } from "./ford/regions";
 import { Html, html, page, redirect, STYLE } from "./html";
 import { LIMITS } from "./limits";
 import { finishSignIn, PENDING_COOKIE, readSignIn, type Started, startSignIn } from "./signin";
+import { sourcePage } from "./source";
 import { COMMANDS, type CommandTool, findCommand, type Mode, MODES, WARNINGS } from "./tools";
 import { type Account, type CommandRequest, type Modes, SESSION_S, type User } from "./user";
 
@@ -75,6 +76,7 @@ export async function handleWeb(request: Request, env: Env): Promise<Response> {
     return new Response(STYLE, { headers: { "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff" } });
   }
   if (url.pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /\n");
+  if (request.method === "GET" && /^\/source(\.git)?(\/|$)/.test(url.pathname)) return sourcePage(url.pathname, env);
   if (request.method === "GET") return get(request, url, env);
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
   // Browsers send Origin with every form, so this alone stops other sites, sibling subdomains included.
@@ -138,7 +140,9 @@ ${error(problem ?? null)}
 <dt>Use a computer, with Chrome or Edge</dt>
 <dd class="quiet">A phone can't show the link you need to copy.</dd>
 <dt>Your password stays with Ford</dt>
-<dd class="quiet">You type it only on Ford's site. This site keeps the token Ford gives it, encrypted, and whoever runs this site could use it. Go on only if you trust them.</dd>
+<dd class="quiet">You type it only on Ford's site. This site keeps the token Ford gives it, encrypted with a key that only your browser and your agents hold.</dd>
+<dt>You still have to trust whoever runs this site</dt>
+<dd class="quiet">They can't open the saved token, but they could change this site to catch it while it is in use. You can <a href="/source">read the code</a>, or run your own copy.</dd>
 <dt>Ford could lock your account</dt>
 <dd class="quiet">This uses Ford's private app service. If Ford blocks it or locks your account, the FordPass app stops working for you too. A second FordPass account that shares the vehicle is safer.</dd>
 <dt>Your agent's app decides when to ask you</dt>
@@ -401,8 +405,8 @@ async function consentAnswer(request: Request, env: Env, v: Visitor, form: Form)
     const about = await oauth.describeConsent(approved.request);
     // A client with a published ID is shared by all its installations, so an earlier connection stays.
     const shared = about.clientDomain !== undefined;
-    const agentId = await v.user.addAgent(v.secret, about.clientId, clientName(about.clientName), about.redirectHost, !shared);
-    const props: AgentProps = { userId: v.userId, agentId };
+    const { id: agentId, key: agentKey } = await v.user.addAgent(v.secret, about.clientId, clientName(about.clientName), about.redirectHost, !shared);
+    const props: AgentProps = { userId: v.userId, agentId, agentKey };
     const { redirectTo } = await oauth.completeAuthorization({
       request: approved.request, userId: v.userId, metadata: { agentId }, scope: [SCOPE], props, revokeExistingGrants: !shared,
     });

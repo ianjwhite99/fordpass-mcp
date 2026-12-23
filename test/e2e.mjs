@@ -3,8 +3,11 @@
  * Ford as the only login, tools, commands that ask first, revocation and deletion. Nothing here contacts Ford or Cloudflare.
  */
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { Client, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
 import { Client as OldClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport as OldTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -140,6 +143,32 @@ step("a browser at the agents' address gets to the sign-in page", async () => {
   const agent = await fetch(`${origin}/mcp`, { redirect: "manual", headers: { Accept: "text/event-stream" } });
   assert.equal(agent.status, 401);
   assert.match(agent.headers.get("WWW-Authenticate"), /resource_metadata/);
+});
+
+step("the code it runs can be read and cloned by anyone, without the history", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const browser = new Browser(origin);
+  const page = await browser.get("/source");
+  assert.equal(page.status, 200);
+  assert.ok(page.text.includes("git clone https://github.com/ianjwhite99/fordpass-mcp.git"));
+  const file = await browser.get("/source/src/crypto.ts");
+  const shown = [...file.text.matchAll(/<a id="L\d+" href="#L\d+">(.*?)<\/a>/g)].map((m) => unescape(m[1]).trimEnd()).join("\n");
+  assert.equal(`${shown}\n`, readFileSync(join(root, "src/crypto.ts"), "utf8"));
+  for (const path of ["/source/nothing", "/source/__proto__", "/source/.dev.vars", "/source/.git/config"]) assert.equal((await browser.get(path)).status, 404);
+  assert.equal((await browser.request("/source.git")).location, "/source");
+
+  const lock = await browser.get("/source/package-lock.json");
+  assert.match(lock.headers.get("Content-Type"), /^text\/plain/);
+  assert.equal(lock.text, readFileSync(join(root, "package-lock.json"), "utf8"));
+
+  const copy = join(mkdtempSync(join(tmpdir(), "fordpass-clone-")), "copy");
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  git("clone", "--quiet", `${origin}/source.git`, copy);
+  assert.equal(git("-C", copy, "log", "--format=%an <%ae>").trim(), "FordPass MCP <source@localhost>");
+  const tracked = git("-C", root, "ls-files").trim().split("\n");
+  assert.deepEqual(git("-C", copy, "ls-files").trim().split("\n"), tracked);
+  for (const name of tracked) assert.ok(readFileSync(join(copy, name)).equals(readFileSync(join(root, name))), name);
+  assert.equal(git("-C", copy, "status", "--porcelain"), "");
 });
 
 step("adding the MCP opens one page: Ford sign-in, bound to one browser, then consent", async () => {

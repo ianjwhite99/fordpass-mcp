@@ -1,6 +1,6 @@
 import { OAuthProvider, type OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
 import { readBody } from "./body";
-import { type AgentProps, configProblem, type Env, takeLimits, userStub } from "./env";
+import { type AgentProps, configProblem, type Env, limiter, takeLimits, userStub } from "./env";
 import { redirect } from "./html";
 import { LIMITS, networkOf } from "./limits";
 import { handleMcp } from "./mcp";
@@ -12,13 +12,14 @@ export { User } from "./user";
 /** An agent's requests. Its token leads to the `agent...` methods of one user's object and nothing else. */
 const agentHandler = {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    const { userId, agentId } = (ctx as OAuthResourceContext<AgentProps>).props;
+    const { userId, agentId, agentKey = "" } = (ctx as OAuthResourceContext<AgentProps>).props;
+    const agent = { id: agentId, key: agentKey };
     const user = userStub(env, userId);
     const response = user && (await handleMcp(request, {
       tools: () => user.agentTools(agentId),
       canAsk: () => user.agentCanAsk(agentId),
-      call: (name, args, canAsk) => user.agentCall(agentId, name, args, canAsk),
-      answer: (name, args, id, answer) => user.agentAnswer(agentId, name, args, id, answer),
+      call: (name, args, canAsk) => user.agentCall(agent, name, args, canAsk),
+      answer: (name, args, id, answer) => user.agentAnswer(agent, name, args, id, answer),
     }));
     if (response) return response;
     // The user disconnected this agent, or the account is gone, so its token is worth nothing even if it has not
@@ -74,7 +75,13 @@ async function refuseFlood(request: Request, path: string, env: Env): Promise<Re
   const body = await readBody(request, MAX_OAUTH_BODY);
   if (body === null) return oauthError(413, "invalid_request", "The request is too large.");
   const from = networkOf(request);
-  const wait = await takeLimits(env, path === "/oauth/register" ? LIMITS.register(from) : LIMITS.token(from, await grantOf(body, env)));
+  let wait: number;
+  if (path === "/oauth/register") wait = await takeLimits(env, LIMITS.register(from));
+  else {
+    // A network that has used up its share doesn't get to use up the free plan's KV reads as well.
+    wait = await limiter(env).waitFor(LIMITS.tokenNetwork(from));
+    if (wait === 0) wait = await takeLimits(env, LIMITS.token(from, await grantOf(body, env)));
+  }
   if (wait > 0) return oauthError(429, "temporarily_unavailable", "Too many requests. Try again later.", { "Retry-After": String(wait) });
   const headers = new Headers(request.headers);
   headers.delete("Content-Length");

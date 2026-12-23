@@ -104,7 +104,7 @@ section { background: var(--card); border: 1px solid var(--line); border-radius:
 .notice { border-color: var(--warn); background: var(--warn-bg); }
 .error { border: 1px solid var(--bad); border-radius: 8px; color: var(--bad); padding: .7rem .9rem; }
 label { display: block; font-weight: 600; margin-bottom: .35rem; }
-input[type=text], input[type=password], select, textarea {
+select, textarea {
   width: 100%; font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--quiet); border-radius: 7px; padding: .65rem .75rem; margin-bottom: 1rem;
 }
 textarea { min-height: 6rem; resize: vertical; font: .875rem/1.5 ui-monospace, monospace; }
@@ -124,6 +124,9 @@ ul.rows > li:first-child { border-top: 0; }
 ul.rows > li > div { min-width: 0; overflow-wrap: anywhere; }
 .check { display: flex; gap: .75rem; align-items: center; font-weight: 400; margin: 0; padding-block: .5rem; min-height: 2.75rem; cursor: pointer; }
 .check input { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); flex: none; }
+.inline { display: flex; flex-wrap: wrap; gap: .35rem .75rem; align-items: center; margin-bottom: 1.25rem; }
+.inline label { flex: 1 0 100%; margin: 0; }
+.inline select { flex: 1 1 12rem; width: auto; margin: 0; }
 .secret { display: block; user-select: all; font: .95rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: .75rem .9rem; margin-bottom: 1rem; }
 .plate {
   border: 2px solid var(--quiet); border-radius: 8px; padding: .9rem 1rem; margin-block: 1.25rem; text-align: center;

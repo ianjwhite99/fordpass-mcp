@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { sha256, Vault } from "../src/crypto";
 import { type Command, FordApi, isVin } from "../src/ford/api";
-import { begin, codeFrom, FordAuth, FordError, Mutex, type Tokens } from "../src/ford/auth";
+import { begin, codeFrom, FordAuth, FordError, Mutex, redeemCode, type Tokens } from "../src/ford/auth";
 import { form, NetError, testUrl } from "../src/ford/net";
 import { label, Snapshot } from "../src/ford/snapshot";
-import { FakeNet } from "./fake-net";
+import { REGIONS } from "../src/ford/regions";
+import { FakeNet, fordLogin, fordUserId } from "./fake-net";
 
 const VIN = "1FTFW1ED5NFA00001";
 const NOW = 1_800_000_000;
@@ -60,25 +61,57 @@ describe("sign-in", () => {
     }
   });
 
-  it("finishes once, and keeps the pending sign-in only while the code may still work", async () => {
-    saved = null;
+  it("learns who signed in only from Ford's answer to the code", async () => {
     const p = await begin("usa", NOW);
-    const link = `fordapp://userauthorized/?code=SECRETcode&state=${p.state}`;
-    let spent = 0;
-    const finish = () => auth.finish(async () => p, link, () => void (spent += 1));
-    net.on("oauth2/v2.0/token", new NetError("timed out"));
-    expect(await why(finish())).toBe("unavailable: cannot reach the sign-in service: timed out");
-    expect(spent).toBe(0);
+    const redeem = () => redeemCode(net, p, "SECRETcode", NOW);
+    const alice = fordUserId("alice");
+    const exp = NOW + 3600;
+    net.on("oauth2/v2.0/token", fordLogin(alice, { exp }));
+    expect(await redeem()).toEqual({ fordUserId: alice, idp: "SECRETidp" });
+    expect(net.sent[0]!.body).toContain(`code_verifier=${p.verifier}`);
+    expect(net.sent).toHaveLength(1);
+    // The same person, however Ford writes it.
+    net.on("oauth2/v2.0/token", fordLogin(alice.toUpperCase(), { exp }));
+    expect((await redeem()).fordUserId).toBe(alice);
+    net.on("oauth2/v2.0/token", fordLogin("Not supported currently. Use oid claim.", { exp, oid: alice }));
+    expect((await redeem()).fordUserId).toBe(alice);
+    // Without an ID token, the access token says it.
+    const { id_token } = fordLogin(alice, { exp })[1] as { id_token: string };
+    net.on("oauth2/v2.0/token", [200, { access_token: id_token }]);
+    expect((await redeem()).fordUserId).toBe(alice);
+  });
+
+  it("signs nobody in when Ford's answer leaves any doubt who it is", async () => {
+    const p = await begin("usa", NOW);
+    const alice = fordUserId("alice");
+    const exp = NOW + 3600;
+    const shared = ["", "SECRETname", "Not supported currently. Use oid claim.", "00000000-0000-0000-0000-000000000000", "09852200-05fd-41f6-8c21-d36d3497dc64", "4566605f-43a7-400a-946e-89cc9fdb0bd7"];
+    const bad: [number, unknown][] = [
+      ...shared.map((sub) => fordLogin(sub, { exp })),
+      fordLogin(alice, { exp, sub: undefined, email: "SECRET@example.com" }), fordLogin(alice, { exp, sub: 7 }),
+      fordLogin(alice, { exp: NOW }), fordLogin(alice, { exp: undefined }), fordLogin(alice, { exp, aud: "other" }), fordLogin(alice, { exp, aud: ["other"] }),
+      fordLogin(alice, { exp, iss: "https://login.ford.com/other/v2.0/" }), fordLogin(alice, { exp, iss: undefined }),
+      [200, { access_token: "SECRETopaque" }], [200, { access_token: "a", id_token: "a.!.c" }], [200, { access_token: "a", id_token: 1 }],
+    ];
+    for (const answer of bad) {
+      net.on("oauth2/v2.0/token", answer);
+      expect(await why(redeemCode(net, p, "c", NOW))).toMatch(/^sign_in: Ford didn't say clearly who signed in/);
+    }
     net.on("oauth2/v2.0/token", [400, { error_description: "SECRETecho", errorCode: "123" }]);
-    expect(await why(finish())).toBe("sign_in: Ford refused the login code (HTTP 400, Ford error 123); start again");
-    expect(spent).toBe(1);
-    net.on("oauth2/v2.0/token", [200, { access_token: "SECRETidp" }]).on("b2c-access-token", [500, {}]);
-    expect(await why(finish())).toMatch(/the link is used up/);
-    net.on("b2c-access-token", [200, { access_token: "SECRETa", refresh_token: "SECRETb", expires_in: "1800" }]).on("autonomic", [503, {}]);
-    expect(await why(finish())).toMatch(/^unavailable: signed in, but .*HTTP 503/);
-    expect(saved).toMatchObject({ ford: "SECRETa", fordRefresh: "SECRETb", fordExpiresAt: NOW + 1800, autonomicFailures: 1 });
-    now += 3601;
-    expect(await why(finish())).toMatch(/over an hour old/);
+    expect(await why(redeemCode(net, p, "c", NOW))).toBe("sign_in: Ford refused the login code (HTTP 400, Ford error 123)");
+    net.on("oauth2/v2.0/token", new NetError("timed out"));
+    expect(await why(redeemCode(net, p, "c", NOW))).toBe("unavailable: cannot reach the sign-in service: timed out");
+    // Each of them asked Ford once.
+    expect(net.sent).toHaveLength(bad.length + 2);
+  });
+
+  it("gets the first tokens, and the vehicle service's only when they are needed", async () => {
+    net.on("b2c-access-token", [200, { access_token: "SECRETa", refresh_token: "SECRETb", expires_in: "1800" }]);
+    const t = await auth.firstTokens(REGIONS[0]!, "SECRETidp");
+    expect(t).toMatchObject({ region: "usa", ford: "SECRETa", fordRefresh: "SECRETb", fordExpiresAt: NOW + 1800, autonomic: "", ended: false });
+    expect(net.sent.map((r) => r.body)).toEqual(['{"idpToken":"SECRETidp"}']);
+    net.on("b2c-access-token", [500, {}]);
+    expect(await why(auth.firstTokens(REGIONS[0]!, "SECRETidp"))).toBe("unavailable: Ford gave no token (HTTP 500)");
   });
 });
 

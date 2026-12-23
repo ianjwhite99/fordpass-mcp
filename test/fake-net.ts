@@ -1,6 +1,24 @@
+import { createHash } from "node:crypto";
 import { type Net, NetError, type NetRequest, type NetResponse, type Socket } from "../src/ford/net";
 
 type Answer = NetResponse | NetError;
+
+const part = (v: object) => Buffer.from(JSON.stringify(v)).toString("base64url");
+
+/** The answer of Ford's login service for this user, with the claims Azure AD B2C is documented to send. `over` changes them. */
+export const fordLogin = (sub: string, over: object = {}): [number, unknown] => {
+  const claims = {
+    iss: "https://login.ford.com/4566605f-43a7-400a-946e-89cc9fdb0bd7/v2.0/", aud: "09852200-05fd-41f6-8c21-d36d3497dc64",
+    exp: Math.floor(Date.now() / 1000) + 3600, sub, ...over,
+  };
+  return [200, { access_token: "SECRETidp", id_token: `${part({ alg: "RS256" })}.${part(claims)}.SECRETsignature` }];
+};
+
+/** A user id of Ford's directory for a name. */
+export const fordUserId = (name: string): string => {
+  const h = createHash("sha256").update(name).digest("hex");
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
+};
 
 /** Answers requests from lists, by a part of their URL, and records what was sent. */
 export class FakeNet implements Net {

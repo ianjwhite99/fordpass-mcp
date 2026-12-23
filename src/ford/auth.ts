@@ -4,9 +4,9 @@
  * Errors carry only fixed text, HTTP status numbers and Ford's numeric error code. Ford's own
  * messages are never passed on, because they can quote a token or a code.
  */
-import { randomText, sameText, sha256 } from "../crypto";
+import { fromBase64, randomText, sameText, sha256 } from "../crypto";
 import { form, type Net, NetError, type NetResponse } from "./net";
-import { CLIENT_ID, findRegion, oauthUrl, type Region } from "./regions";
+import { CLIENT_ID, DIRECTORY_ID, findRegion, oauthUrl, type Region } from "./regions";
 
 /**
  * `sign_in`: nobody is signed in, or Ford ended the session, so the user has to sign in (again).
@@ -19,6 +19,9 @@ export class FordError extends Error {
   }
 }
 
+/** `why` as a sentence: a capital first and a full stop last. */
+export const sentence = (why: string): string => `${why.charAt(0).toUpperCase()}${why.slice(1)}${why.endsWith(".") ? "" : "."}`;
+
 /** What the vehicle API needs. Never log it, show it, or put it in an error. */
 export interface Session {
   region: Region;
@@ -28,7 +31,7 @@ export interface Session {
   autonomic: string;
 }
 
-/** A started sign-in: what `finish` needs once the user pastes the link. */
+/** A started sign-in: what is needed once the user pastes the link. */
 export interface Pending {
   region: string;
   verifier: string;
@@ -186,6 +189,82 @@ function isDeadToken(body: string): boolean {
   return low.includes("invalid") || low.includes("expired token");
 }
 
+async function post(net: Net, url: string, headers: Record<string, string>, body: string): Promise<NetResponse> {
+  try {
+    return await net.send({ method: "POST", url, headers: { "User-Agent": USER_AGENT, ...headers }, body });
+  } catch (e) {
+    throw e instanceof NetError ? unavailable(`cannot reach the sign-in service: ${e.why}`) : e;
+  }
+}
+
+const postForm = (net: Net, url: string, fields: Record<string, string>): Promise<NetResponse> =>
+  post(net, url, { "Content-Type": "application/x-www-form-urlencoded" }, form(fields));
+
+/** Who signed in, and the token to get this user's Ford tokens with. */
+export interface SignedIn {
+  fordUserId: string;
+  idp: string;
+}
+
+/** Trades the login code for the user's identity. It sends the code once, so the caller must never call it twice for one code. */
+export async function redeemCode(net: Net, p: Pending, code: string, now: number): Promise<SignedIn> {
+  const home = findRegion(p.region);
+  if (!home) throw new FordError("refused", "that region is not supported");
+  const r = await postForm(net, oauthUrl(home, "token"), {
+    scope: `${CLIENT_ID} openid`,
+    client_id: CLIENT_ID,
+    redirect_uri: `${home.scheme}://userauthorized`,
+    grant_type: "authorization_code",
+    resource: "",
+    code,
+    code_verifier: p.verifier,
+  });
+  // Ford does not always send 200 with a good answer, so only the body decides.
+  const g = grantFrom(r.body, now);
+  if (g) return { fordUserId: userIn(r.body, now), idp: g.access };
+  if (r.status === 400 || r.status === 401) throw signIn(`Ford refused the login code (${failure(r)})`);
+  throw unavailable(`the login service gave no token (${failure(r)})`);
+}
+
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+/**
+ * The id of the user in Ford's directory, which is never changed or given to someone else. Accounts here
+ * are found by it, so whatever is in doubt is refused: a value that two people share would let one of
+ * them use the other's vehicle.
+ *
+ * The signature isn't checked, because the token comes straight from Ford over TLS (OpenID Connect
+ * Core 3.1.3.7). Never call this with a token that came any other way.
+ */
+function userIn(body: string, now: number): string {
+  const top = parseObject(body);
+  const claims = claimsOf(top["id_token"] ?? top["access_token"]);
+  const unknown = (why: string) => signIn(`Ford didn't say clearly who signed in (${why}), so nobody was signed in here`);
+  if (!claims) throw unknown("no readable token");
+  const { iss, aud, exp } = claims;
+  if (typeof iss !== "string" || !iss.toLowerCase().includes(`/${DIRECTORY_ID}/`)) throw unknown("another issuer");
+  if (aud !== CLIENT_ID && !(Array.isArray(aud) && aud.includes(CLIENT_ID))) throw unknown("another audience");
+  if (typeof exp !== "number" || exp <= now) throw unknown("an expired token");
+  // Microsoft's sign-in service, which Ford uses, can be set to put a fixed sentence into `sub` and the id into `oid`.
+  for (const claim of [claims["sub"], claims["oid"]]) {
+    const id = typeof claim === "string" ? claim.toLowerCase() : "";
+    // Ids of the app or the directory, or only zeros, would be the same for everyone.
+    if (UUID.test(id) && id !== CLIENT_ID && id !== DIRECTORY_ID && /[1-9a-f]/.test(id)) return id;
+  }
+  throw unknown("no user id");
+}
+
+/** What a JWT says, or null when it isn't one. */
+function claimsOf(token: unknown): Record<string, unknown> | null {
+  const parts = typeof token === "string" ? token.split(".") : [];
+  if (parts.length !== 3) return null;
+  try {
+    return parseObject(new TextDecoder().decode(fromBase64(parts[1]!)));
+  } catch {
+    return null;
+  }
+}
+
 /** Runs one task at a time, in order. */
 export class Mutex {
   private tail: Promise<unknown> = Promise.resolve();
@@ -208,41 +287,6 @@ export class FordAuth {
   ) {}
 
   /**
-   * Finishes a sign-in with the `fordapp://userauthorized/?code=...` link the user pasted. `load`
-   * gets the pending sign-in once no other call is using the tokens. `spend` deletes it: it is called
-   * as soon as the code can't be used again.
-   */
-  finish<P extends Pending>(load: () => Promise<P | null>, pasted: string, spend: (p: P) => void): Promise<void> {
-    return this.lock.run(async () => {
-      const p = await load();
-      if (!p) throw signIn("no sign-in is in progress in this browser, or it is over an hour old; start again");
-      const home = findRegion(p.region);
-      if (!home || this.now() - p.startedAt > PENDING_MAX_AGE_S) throw signIn("this sign-in is over an hour old; start again");
-      const code = codeFrom(pasted, home.scheme, p.state);
-      let idp: string;
-      try {
-        idp = await this.redeemCode(home, code, p.verifier);
-      } catch (e) {
-        if (e instanceof FordError && e.kind === "sign_in") spend(p);
-        throw e;
-      }
-      spend(p);
-      let tokens: Tokens;
-      try {
-        tokens = await this.firstTokens(home, idp);
-      } catch (e) {
-        throw e instanceof FordError ? signIn(`${e.why}; the link is used up, so start again`) : e;
-      }
-      await this.store.save(tokens);
-      try {
-        await this.renewAutonomic(tokens);
-      } catch (e) {
-        throw e instanceof FordError ? unavailable(`signed in, but ${e.why}; don't paste the link again, just try later`) : e;
-      }
-    });
-  }
-
-  /**
    * Usable tokens, refreshed first when they are about to expire. `force` refreshes them regardless,
    * for when Ford answered 401 to a token that looked valid.
    */
@@ -262,40 +306,16 @@ export class FordAuth {
     return at - this.now() <= EXPIRY_MARGIN_S;
   }
 
-  private async post(url: string, headers: Record<string, string>, body: string): Promise<NetResponse> {
-    try {
-      return await this.net.send({ method: "POST", url, headers: { "User-Agent": USER_AGENT, ...headers }, body });
-    } catch (e) {
-      throw e instanceof NetError ? unavailable(`cannot reach the sign-in service: ${e.why}`) : e;
-    }
-  }
-
   private postForm(url: string, fields: Record<string, string>): Promise<NetResponse> {
-    return this.post(url, { "Content-Type": "application/x-www-form-urlencoded" }, form(fields));
+    return postForm(this.net, url, fields);
   }
 
   private postCat(home: Region, leaf: string, body: Record<string, string>): Promise<NetResponse> {
-    return this.post(`${CAT_URL}/${leaf}`, { "Content-Type": "application/json", "Application-Id": home.appId }, JSON.stringify(body));
+    return post(this.net, `${CAT_URL}/${leaf}`, { "Content-Type": "application/json", "Application-Id": home.appId }, JSON.stringify(body));
   }
 
-  private async redeemCode(home: Region, code: string, verifier: string): Promise<string> {
-    const r = await this.postForm(oauthUrl(home, "token"), {
-      scope: `${CLIENT_ID} openid`,
-      client_id: CLIENT_ID,
-      redirect_uri: `${home.scheme}://userauthorized`,
-      grant_type: "authorization_code",
-      resource: "",
-      code,
-      code_verifier: verifier,
-    });
-    // Ford does not always send 200 with a good answer, so only the body decides.
-    const g = grantFrom(r.body, this.now());
-    if (g) return g.access;
-    if (r.status === 400 || r.status === 401) throw signIn(`Ford refused the login code (${failure(r)}); start again`);
-    throw unavailable(`the login service gave no token (${failure(r)})`);
-  }
-
-  private async firstTokens(home: Region, idp: string): Promise<Tokens> {
+  /** The tokens for a sign-in that `redeemCode` finished. The Autonomic token is fetched when it is first needed. */
+  async firstTokens(home: Region, idp: string): Promise<Tokens> {
     const r = await this.postCat(home, "cat-with-b2c-access-token", { idpToken: idp });
     const g = grantFrom(r.body, this.now());
     if (!g?.refresh) throw unavailable(`Ford gave no token (${failure(r)})`);

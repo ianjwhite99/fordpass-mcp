@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { sameText } from "../src/crypto";
 import { configProblem, type Env } from "../src/env";
-import { FetchNet, NetError } from "../src/ford/net";
+import { FetchNet } from "../src/ford/net";
 import { html } from "../src/html";
 import { Limiter, networkOf } from "../src/limits";
 import { User } from "../src/user";
@@ -23,6 +23,12 @@ const done = (type: string) => JSON.stringify({ _data: { states: { [type]: { com
 const settle = () => Promise.all(state.background);
 const status = async (id: string) => (await user.agentCall(agent, "command_status", { request_id: id }))!.text;
 
+async function signIn(): Promise<string> {
+  const r = await user.signIn("usa", "SECRETidp");
+  if ("problem" in r) throw new Error(r.problem);
+  return r.secret;
+}
+
 async function ask(tool = "lock_vehicle"): Promise<string> {
   const r = await user.agentCall(agent, tool, { vin: VIN });
   const id = /requests\/([\w-]+)/.exec(r!.text)?.[1];
@@ -33,7 +39,6 @@ async function ask(tool = "lock_vehicle"): Promise<string> {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"], now: 1_800_000_000_000 });
   net = new FakeNet()
-    .on("oauth2/v2.0/token", [200, { access_token: "SECRETidp" }])
     .on("api/token/v2", [200, { access_token: "SECRETford", refresh_token: "SECRETrefresh", expires_in: 31_000_000 }])
     .on("oidc/token", [200, { access_token: "SECRETcar", expires_in: 31_000_000 }])
     .on("/garage", [207, [{ vin: VIN, nickname: "Truck", profile: {} }]])
@@ -42,11 +47,7 @@ beforeEach(async () => {
   vi.spyOn(FetchNet.prototype, "open").mockImplementation(() => net.open());
   state = fakeState("alice");
   user = new User(state as unknown as DurableObjectState, env);
-  const key = await user.create();
-  session = (await user.login(key.split("_").slice(2).join("_")))!;
-  expect(await user.fordStart(session, "usa")).toBeNull();
-  const { url } = (await user.fordPending(session))!;
-  expect(await user.fordFinish(session, `fordapp://userauthorized/?code=c&state=${new URL(url).searchParams.get("state")}`)).toBeNull();
+  session = await signIn();
   await user.setCommands(session, ALL);
   agent = await user.addAgent(session, "client", "Agent", "localhost", true);
 });
@@ -132,22 +133,45 @@ it("reads, requests and waiting questions are limited", async () => {
   expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(false);
 });
 
-it("a Ford sign-in can be finished only in the browser that started it", async () => {
-  const key = (await user.newKey(session)).split("_").slice(2).join("_");
-  const other = (await user.login(key))!;
-  await user.fordStart(session, "usa");
-  expect(await user.fordPending(other)).toBeNull();
-  expect(await user.fordFinish(other, "fordapp://userauthorized/?code=c&state=s")).toMatch(/No sign-in is in progress in this browser/);
-  later(3601);
-  expect(await user.fordPending(session)).toBeNull();
+it("signing in again keeps the account and the other browsers, and replaces Ford's tokens", async () => {
+  net.on("api/token/v2", [200, { access_token: "SECRETnewer", refresh_token: "SECRETrefresh2", expires_in: 31_000_000 }]);
+  const other = await signIn();
+  expect(other).not.toBe(session);
+  for (const s of [session, other]) expect(await user.account(s)).toMatchObject({ ford: "connected", commands: ALL, agents: [{ id: agent }] });
+  await user.agentCall(agent, "list_vehicles", {});
+  expect(net.sent.at(-1)!.headers["auth-token"]).toBe("SECRETnewer");
+  await user.logout(other);
+  expect([await user.hasSession(other), await user.hasSession(session)]).toEqual([false, true]);
+  const third = await signIn();
+  await user.logout(session, true);
+  expect([await user.hasSession(session), await user.hasSession(third)]).toEqual([false, false]);
+  expect(await user.agentTools(agent)).not.toBeNull();
 });
 
-/** Starts a sign-in and returns the link that Ford would end at. */
-async function startSignIn(): Promise<string> {
-  expect(await user.fordStart(session, "usa")).toBeNull();
-  const { url } = (await user.fordPending(session))!;
-  return `fordapp://userauthorized/?code=c&state=${new URL(url).searchParams.get("state")}`;
-}
+it("a Ford account signs in at most 10 times an hour, and a failed sign-in changes nothing", async () => {
+  net.on("api/token/v2", [500, {}]);
+  for (let i = 0; i < 10; i++) await expect(signIn()).rejects.toThrow("Ford gave no token (HTTP 500).");
+  const sent = net.sent.length;
+  await expect(signIn()).rejects.toThrow("Too many sign-ins in an hour; try again later.");
+  expect(net.sent.length).toBe(sent);
+  expect(await user.account(session)).toMatchObject({ ford: "connected", commands: ALL });
+  const nobody = fakeState("nobody");
+  expect(await new User(nobody as unknown as DurableObjectState, env).signIn("usa", "SECRETidp")).toEqual({ problem: "Ford gave no token (HTTP 500)." });
+  expect(nobody.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
+});
+
+it("an account from before Ford was the only sign-in is erased as soon as anything reaches it", async () => {
+  const old = fakeState("old");
+  old.storage.sql.exec("CREATE TABLE account (key_hash TEXT NOT NULL, commands TEXT, ford_tokens TEXT); CREATE TABLE agents (id TEXT, name TEXT); CREATE TABLE sessions (hash TEXT, expires_at INTEGER);");
+  old.storage.sql.exec("INSERT INTO account VALUES (?, ?, ?)", "hash", "[]", "v1.sealed.tokens");
+  old.storage.sql.exec("INSERT INTO agents VALUES (?, ?)", "agent", "Agent");
+  const opened = new User(old as unknown as DurableObjectState, env);
+  expect(await opened.agentTools("agent")).toBeNull();
+  expect(await opened.hasSession("any")).toBe(false);
+  expect(old.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
+  // A current account stays when its object starts again.
+  expect(await new User(state as unknown as DurableObjectState, env).hasSession(session)).toBe(true);
+});
 
 /** Holds back Ford's answers until `release` is called. `reached` resolves at the first request. */
 function holdFord() {
@@ -163,44 +187,16 @@ function holdFord() {
   return { release, reached };
 }
 
-it("a sign-in that ends late leaves a newer one alone", async () => {
-  for (const answer of [[200, { access_token: "SECRETidp" }], [400, {}]] as [number, unknown][]) {
-    net.on("oauth2/v2.0/token", answer);
-    const old = await startSignIn();
-    const ford = holdFord();
-    const finishing = user.fordFinish(session, old);
-    await ford.reached;
-    const newer = await startSignIn();
-    ford.release();
-    await finishing;
-    net.on("oauth2/v2.0/token", [200, { access_token: "SECRETidp" }]);
-    expect(await user.fordFinish(session, newer)).toBeNull();
-    expect(await user.fordPending(session)).toBeNull();
-  }
-});
-
-it("a sign-in is checked when its turn comes, not before", async () => {
-  // The same link twice at once: the second must not send the code again.
-  const link = await startSignIn();
-  const before = net.count("oauth2/v2.0/token");
-  // Either may come first, because each hashes its session secret before it waits.
-  const both = await Promise.all([user.fordFinish(session, link), user.fordFinish(session, link)]);
-  expect(both).toContain(null);
-  expect(both.find((r) => r !== null)).toMatch(/No sign-in is in progress in this browser/);
-  expect(net.count("oauth2/v2.0/token")).toBe(before + 1);
-
-  // Signed out while waiting for its turn, behind a try that failed but left the link usable.
-  const again = await startSignIn();
-  net.on("oauth2/v2.0/token", new NetError("timed out"), [200, { access_token: "SECRETidp" }]);
+it("deleting the account waits for a sign-in under way, so nothing of it stays", async () => {
   const ford = holdFord();
-  const running = user.fordFinish(session, again);
+  const signing = signIn();
   await ford.reached;
-  const waiting = user.fordFinish(session, again);
-  await user.logout(session);
+  const deleting = user.destroy();
   ford.release();
-  expect(await running).toMatch(/timed out/);
-  expect(await waiting).toMatch(/No sign-in is in progress/);
-  expect(net.count("oauth2/v2.0/token")).toBe(before + 2);
+  const late = await signing;
+  await deleting;
+  expect(await user.hasSession(late)).toBe(false);
+  expect(state.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
 });
 
 it("secrets are compared in full", () => {
@@ -210,7 +206,7 @@ it("secrets are compared in full", () => {
 
 it("every website method refuses a session that is wrong, old or signed out", async () => {
   const calls = (s: string): Promise<unknown>[] => [
-    user.logout(s), user.newKey(s), user.account(s), user.fordStart(s, "usa"), user.fordPending(s), user.fordFinish(s, ""), user.fordDisconnect(s),
+    user.logout(s), user.logout(s, true), user.account(s), user.fordDisconnect(s),
     user.setCommands(s, ALL), user.addAgent(s, "c", "n", "h", false), user.removeAgent(s, agent), user.request(s, "x"), user.decide(s, "x", true),
   ];
   const refused = async (s: string) => {

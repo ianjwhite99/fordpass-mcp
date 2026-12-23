@@ -1,6 +1,7 @@
 /** FordPass regions. The table is from ha-fordpass `const.py` (Apache-2.0, see ../../NOTICE). */
 
-const OAUTH_ID = "4566605f-43a7-400a-946e-89cc9fdb0bd7";
+/** Ford's user directory. It is the same for every region, so a user has the same id in all of them. */
+export const DIRECTORY_ID = "4566605f-43a7-400a-946e-89cc9fdb0bd7";
 export const CLIENT_ID = "09852200-05fd-41f6-8c21-d36d3497dc64";
 
 const APP_NORTH_AMERICA = "BFE8C5ED-D687-4C19-A5DD-F92CDFC4503A";
@@ -54,4 +55,4 @@ export const REGIONS: readonly Region[] = [
 export const findRegion = (key: string): Region | undefined => REGIONS.find((r) => r.key === key);
 
 export const oauthUrl = (r: Region, leaf: "authorize" | "token"): string =>
-  `${r.loginUrl}/${OAUTH_ID}/${r.policy}${r.locale}/oauth2/v2.0/${leaf}`;
+  `${r.loginUrl}/${DIRECTORY_ID}/${r.policy}${r.locale}/oauth2/v2.0/${leaf}`;

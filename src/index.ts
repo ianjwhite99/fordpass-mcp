@@ -3,7 +3,7 @@ import { readBody } from "./body";
 import { type AgentProps, configProblem, type Env, takeLimits, userStub } from "./env";
 import { LIMITS, networkOf } from "./limits";
 import { handleMcp } from "./mcp";
-import { handleWeb, SCOPE } from "./web";
+import { handleWeb, revokeGrants, SCOPE } from "./web";
 
 export { Limiter } from "./limits";
 export { User } from "./user";
@@ -17,8 +17,11 @@ const agentHandler = {
       tools: () => user.agentTools(agentId),
       call: (name, args) => user.agentCall(agentId, name, args),
     }));
-    // The user disconnected this agent, so its token is worth nothing even if it has not expired.
-    return response ?? new Response(null, {
+    if (response) return response;
+    // The user disconnected this agent, or the account is gone, so its token is worth nothing even if it has not
+    // expired. Without its grant it can't renew the token either, so its app starts over and asks the user.
+    await revokeGrants(env, userId, agentId);
+    return new Response(null, {
       status: 401,
       headers: { "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${env.PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/mcp"` },
     });

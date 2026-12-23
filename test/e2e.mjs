@@ -1,6 +1,6 @@
 /**
- * The whole flow against `wrangler dev` and a mock Ford: a new account, Ford sign-in, OAuth with the official
- * MCP client, tools, approvals, revocation and deletion. Nothing here contacts Ford or Cloudflare.
+ * The whole flow against `wrangler dev` and a mock Ford: adding the MCP with the official client, signing in with
+ * Ford as the only login, tools, approvals, revocation and deletion. Nothing here contacts Ford or Cloudflare.
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
@@ -10,7 +10,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
 import { Browser, unescape } from "./browser.mjs";
 import { startWorker } from "./dev-server.mjs";
-import { MockFord, VIN } from "./mock-ford.mjs";
+import { MockFord, PEOPLE, VIN } from "./mock-ford.mjs";
 
 const ford = new MockFord();
 await ford.listen();
@@ -83,8 +83,8 @@ const alice = new Browser(origin);
 const bob = new Browser(origin);
 const a1 = new Agent("Claude <b>Code</b>");
 const a2 = new Agent("Second agent");
+const a3 = new Agent("Agent in another browser");
 const b1 = new Agent("Bob's agent");
-let aliceKey;
 
 const requestPage = (who, id) => who.get(`/requests/${id}`);
 const answer = async (who, id, value) => who.submit(await requestPage(who, id), `/requests/${id}`, [["answer", value]]);
@@ -96,17 +96,13 @@ async function settled(agent, id) {
   }
   throw new Error("the command never settled");
 }
-async function join_(who) {
-  const page = await who.submit(await who.get("/"), "/join");
-  return /fpk_[\w-]+/.exec(page.text)?.[0];
-}
-async function linkFord(who, page) {
-  page = await who.submit(page, "/ford/start", [["region", "usa"]]);
-  const url = unescape(/<a href="([^"]+authorize[^"]+)"/.exec(page.text)[1]);
-  return { page, url };
-}
+const fordUrl = (page) => unescape(/<a href="([^"]+authorize[^"]+)"/.exec(page.text)[1]);
+/** Signs in on the page that asks for it, as `person` has to: on Ford's site, then with the pasted link. */
+const signIn = (who, page, person) => who.submit(page, "/ford/finish", [["link", ` ${ford.signIn(fordUrl(page), person)}\n`]]);
+const approve = async (who, page) => (await who.submit(page, "/authorize", [["answer", "approve"]])).location;
+const vins = async (agent) => JSON.parse((await agent.call("list_vehicles")).text).vehicles.map((v) => v.vin);
 
-/** Looks for Ford's tokens and codes, and for our own keys, everywhere they must not be. */
+/** Looks for Ford's tokens and codes everywhere they must not be. */
 function checkForLeaks(expectInStorage) {
   const files = readdirSync(worker.state, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => readFileSync(join(f.parentPath, f.name), "latin1"));
   const seen = { storage: files.join("\n"), log: worker.log, agents: agentTexts.join("\n"), pages: [...alice.pages, ...bob.pages].join("\n") };
@@ -114,7 +110,6 @@ function checkForLeaks(expectInStorage) {
   // Proves that the search looks in the right files.
   if (expectInStorage) assert.ok(seen.storage.includes(expectInStorage));
   for (const [where, text] of Object.entries(seen)) assert.ok(!text.includes("SECRET-"), `a Ford secret is in ${where}`);
-  for (const where of ["storage", "log", "agents"]) assert.ok(!seen[where].includes(aliceKey.split("_").at(-1)), `an account key is in ${where}`);
   assert.deepEqual(ford.problems, []);
 }
 
@@ -122,45 +117,40 @@ step("strangers get nothing", async () => {
   assert.equal((await fetch(`${origin}/mcp`, { method: "POST", body: "{}" })).status, 401);
   assert.equal((await fetch(`${origin}/mcp`, { method: "POST", headers: { Authorization: "Bearer a:b:c" }, body: "{}" })).status, 401);
   const stranger = new Browser(origin);
-  assert.match((await stranger.get("/authorize?client_id=x")).text, /Sign in/);
-  assert.equal((await stranger.post("/join", {}, { Origin: "https://evil.example" })).status, 403);
-  assert.equal((await stranger.post("/login", { key: `fpk_${"0".repeat(64)}_${"a".repeat(43)}` })).status, 403);
+  assert.match((await stranger.get("/authorize?client_id=x")).text, /Sign in with Ford/);
+  assert.equal((await stranger.post("/ford/finish", { link: "x" }, { Origin: "https://evil.example" })).status, 403);
+  assert.equal((await stranger.post("/ford/finish", { link: "x" })).status, 403);
+  // There is no other way in.
+  for (const path of ["/login", "/join", "/new-key"]) assert.equal((await stranger.post(path, { key: "x" })).status, 403);
   assert.equal((await stranger.get("/admin")).status, 404);
   const page = await stranger.request("/");
   assert.match(page.headers.get("Content-Security-Policy"), /default-src 'none'.*frame-ancestors 'none'/);
 });
 
-step("anyone can create an account", async () => {
-  aliceKey = await join_(alice);
-  assert.ok(aliceKey);
-  const bobKey = await join_(bob);
-  assert.ok(bobKey && bobKey !== aliceKey);
-  const cookie = (await new Browser(origin).post("/login", { key: aliceKey })).headers.get("Set-Cookie");
-  assert.match(cookie, /^__Host-.*Secure; HttpOnly; SameSite=Lax/);
-});
-
-step("an agent connects: Ford sign-in, bound to one browser, then consent", async () => {
+step("adding the MCP opens one page: Ford sign-in, bound to one browser, then consent", async () => {
   await a1.connect(async (path) => {
     let page = await alice.get(path);
-    assert.match(page.text, /Connect your Ford account/);
-    const started = await linkFord(alice, page);
-    page = started.page;
-    assert.equal((await fetch(started.url)).status, 200);
-    const link = ford.signIn(started.url);
+    assert.match(page.text, /An AI agent wants to use your Ford/);
+    assert.equal((page.text.match(/<h1>/g) ?? []).length, 1);
+    assert.doesNotMatch(page.text, /account key|type="password"/i);
+    assert.equal((await fetch(fordUrl(page))).status, 200);
+    // Opening it again keeps the sign-in that is under way.
+    assert.equal(fordUrl(await alice.get(path)), fordUrl(page));
+    const link = ford.signIn(fordUrl(page), "alice");
     const elsewhere = new Browser(origin);
-    await elsewhere.submit(await elsewhere.get("/"), "/login", [["key", aliceKey]]);
-    const csrf = /name="csrf" value="([^"]+)"/.exec((await elsewhere.get("/ford")).text)[1];
-    assert.match((await elsewhere.post("/ford/finish", { csrf, link })).text, /No sign-in is in progress in this browser/);
+    assert.match((await elsewhere.submit(await elsewhere.get(path), "/ford/finish", [["link", link]])).text, /belongs to a different sign-in/);
     const wrong = await alice.submit(page, "/ford/finish", [["link", link.replace(/state=[^&]+/, "state=other")]]);
     assert.match(wrong.text, /belongs to a different sign-in/);
-    assert.equal(ford.count("cat-with-b2c"), 0);
+    assert.equal(ford.count("/oauth2/v2.0/token"), 0);
     page = await alice.submit(wrong, "/ford/finish", [["link", ` ${link}\n`]]);
     assert.match(page.text, /Let Claude &lt;b&gt;Code&lt;\/b&gt; use your Ford\?/);
     assert.match(page.text, /app on your own computer/);
     assert.match(page.headers.get("Content-Security-Policy"), /form-action 'self' http:\/\/localhost:4567;/);
-    const again = await alice.submit(await alice.get("/ford"), "/ford/start", [["region", "usa"]]);
-    assert.match((await alice.submit(again, "/ford/finish", [["link", link]])).text, /different sign-in/);
-    return (await alice.submit(page, "/authorize", [["answer", "approve"]])).location;
+    assert.ok(alice.cookies.has("__Host-fp_session") && !alice.cookies.has("__Host-fp_signin"));
+    // The used link is worth nothing, and Ford doesn't see it again.
+    assert.match((await alice.submit(await alice.get("/ford"), "/ford/finish", [["link", link]])).text, /different sign-in/);
+    assert.equal(ford.count("/oauth2/v2.0/token"), 1);
+    return approve(alice, page);
   });
 });
 
@@ -189,7 +179,7 @@ step("reading works, and commands are off", async () => {
 step("an agent can't use the website, and other sites can't submit its forms", async () => {
   const form = { method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" }, body: "command=unlock_vehicle" };
   assert.equal((await a1.raw("/commands", form)).status, 403);
-  assert.match(await (await a1.raw("/")).text(), /Account key/);
+  assert.match(await (await a1.raw("/")).text(), /<h1>Sign in with Ford/);
   assert.equal((await alice.post("/commands", { command: "unlock_vehicle" })).status, 403);
   const csrf = /name="csrf" value="([^"]+)"/.exec((await alice.get("/")).text)[1];
   for (const Origin of ["https://evil.example", "https://other.dorne.dev", "null"]) {
@@ -211,6 +201,7 @@ step("a command runs once, and only after its user approves it on the website", 
   const approve = { method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" }, body: "answer=approve" };
   assert.equal((await a1.raw(`/requests/${id}`, approve)).status, 403);
   await assert.rejects(a1.client.callTool({ name: "approve", arguments: { request_id: id } }));
+  await signIn(bob, await bob.get("/"), "bob");
   const bobCsrf = /name="csrf" value="([^"]+)"/.exec((await bob.get("/")).text)[1];
   assert.equal((await requestPage(bob, id)).status, 404);
   await bob.post(`/requests/${id}`, { csrf: bobCsrf, answer: "approve" });
@@ -265,12 +256,32 @@ step("text from Ford can't reach the agent as instructions", async () => {
   ford.injected = null;
 });
 
+step("the same Ford account in another browser reaches the same stored account", async () => {
+  await alice.submit(await alice.get("/"), "/commands", [["command", "horn_and_lights"]]);
+  const other = new Browser(origin);
+  await a3.connect(async (path) => approve(other, await signIn(other, await other.get(path), "alice")));
+  assert.deepEqual(await vins(a3), [VIN]);
+  // The command that was turned on in the first browser, and both agents on one settings page.
+  assert.deepEqual((await a3.tools()).slice(4), ["horn_and_lights"]);
+  for (const who of [alice, other]) {
+    const home = await who.get("/");
+    assert.ok(home.text.includes("Claude &lt;b&gt;Code") && home.text.includes("Agent in another browser"));
+  }
+  // The first agent goes on with the newer Ford tokens.
+  assert.deepEqual(await vins(a1), [VIN]);
+  await other.submit(await other.get("/"), "/logout/everywhere");
+  for (const who of [alice, other]) assert.match((await who.get("/")).text, /<h1>Sign in with Ford/);
+  assert.match((await signIn(alice, await alice.get("/"), "alice")).text, /<h1>Settings/);
+  assert.deepEqual((await a1.tools()).slice(4), ["horn_and_lights"]);
+});
+
 step("users are apart from each other", async () => {
-  await b1.connect(async (path) => {
-    const { page, url } = await linkFord(bob, await bob.get(path));
-    const consent = await bob.submit(page, "/ford/finish", [["link", ford.signIn(url)]]);
-    return (await bob.submit(consent, "/authorize", [["answer", "approve"]])).location;
-  });
+  const home = await bob.get("/");
+  assert.doesNotMatch(home.text, /Claude|Agent in another browser| checked/);
+  await b1.connect(async (path) => approve(bob, await bob.get(path)));
+  assert.deepEqual(await vins(b1), [PEOPLE.bob.vin]);
+  assert.deepEqual(await vins(a1), [VIN]);
+  assert.ok((await b1.call("vehicle_status", { vin: PEOPLE.bob.vin })).text.includes(PEOPLE.bob.vin));
   await alice.submit(await alice.get("/"), "/commands", [["command", "lock_vehicle"]]);
   const id = await a1.ask("lock_vehicle");
   assert.match((await b1.call("command_status", { request_id: id })).text, /no such request/);
@@ -281,7 +292,8 @@ step("users are apart from each other", async () => {
 step("no secret is stored in the clear, logged or shown", async () => checkForLeaks(VIN));
 
 step("disconnecting one agent leaves the others", async () => {
-  await a2.connect(async (path) => (await alice.submit(await alice.get(path), "/authorize", [["answer", "approve"]])).location);
+  // Signed in already, so there is no second trip to Ford.
+  await a2.connect(async (path) => approve(alice, await alice.get(path)));
   const id = await a1.ask("lock_vehicle");
   assert.match((await a2.call("command_status", { request_id: id })).text, /no such request/);
   const home = await alice.get("/");
@@ -307,35 +319,43 @@ step("protocol details", async () => {
   assert.ok((await a2.call("vehicle_status", { vin: "../../evil" })).isError);
 });
 
-step("a new account key ends the old one and other browsers", async () => {
-  const other = new Browser(origin);
-  await other.submit(await other.get("/"), "/login", [["key", aliceKey]]);
-  assert.match((await other.get("/")).text, /<h1>Settings/);
-  const page = await alice.submit(await alice.get("/"), "/new-key");
-  assert.doesNotMatch((await other.get("/")).text, /<h1>Settings/);
-  assert.equal((await other.post("/login", { key: aliceKey })).status, 403);
-  aliceKey = /fpk_[\w-]+/.exec(page.text)[0];
-  assert.match((await other.follow(await other.post("/login", { key: aliceKey }))).text, /<h1>Settings/);
-});
-
 step("deleting the account deletes everything", async () => {
   await alice.submit(await alice.get("/"), "/delete", [["sure", "yes"]]);
-  assert.doesNotMatch((await alice.get("/")).text, /<h1>Settings/);
-  assert.equal((await alice.post("/login", { key: aliceKey })).status, 403);
+  assert.match((await alice.get("/")).text, /<h1>Sign in with Ford/);
   await assert.rejects(a2.tools());
   assert.match((await b1.call("sign_in_status")).text, /is connected/);
+  // Whoever comes back starts with nothing.
+  const home = await signIn(alice, await alice.get("/"), "alice");
+  assert.match(home.text, /<h1>Settings/);
+  assert.doesNotMatch(home.text, /Second agent| checked|\/requests\//);
+  await assert.rejects(a2.tools());
+  await alice.submit(home, "/delete", [["sure", "yes"]]);
   await bob.submit(await bob.get("/"), "/delete", [["sure", "yes"]]);
   await assert.rejects(b1.tools());
   checkForLeaks();
 });
 
-step("new accounts are limited", async () => {
-  // Alice and Bob were the first two of five.
-  for (let i = 0; i < 3; i++) assert.ok(await join_(new Browser(origin)));
-  const refused = await new Browser(origin).post("/join", {});
-  assert.equal(refused.status, 429);
-  assert.ok(Number(refused.headers.get("Retry-After")) > 0);
-  assert.match(refused.text, /Too many new accounts/);
+step("Ford sees each code once, and only so many of them", async () => {
+  const stranger = new Browser(origin);
+  let page = await stranger.get("/");
+  const before = ford.count("/oauth2/v2.0/token");
+  const state = new URL(fordUrl(page)).searchParams.get("state");
+  const csrf = /name="csrf" value="([^"]+)"/.exec(page.text)[1];
+  const cookie = stranger.cookies.get("__Host-fp_signin");
+  const once = () => stranger.post("/ford/finish", { csrf, link: `fordapp://userauthorized/?state=${state}&code=made-up` }, { Cookie: `__Host-fp_signin=${cookie}` });
+  const texts = (await Promise.all([once(), once(), once()])).map((r) => r.text);
+  assert.equal(texts.filter((t) => /Ford refused the login code/.test(t)).length, 1);
+  assert.equal(texts.filter((t) => /already used/.test(t)).length, 2);
+  assert.equal(ford.count("/oauth2/v2.0/token"), before + 1);
+  for (let i = 0; i < 20 && page.status !== 429; i++) {
+    page = await stranger.get("/");
+    page = await stranger.submit(page, "/ford/finish", [["link", `fordapp://userauthorized/?state=${new URL(fordUrl(page)).searchParams.get("state")}&code=made-up`]]);
+  }
+  assert.equal(page.status, 429);
+  assert.ok(Number(page.headers.get("Retry-After")) > 0);
+  assert.match(page.text, /Too many Ford sign-ins/);
+  assert.ok(ford.count("/oauth2/v2.0/token") <= 20);
+  assert.ok(!stranger.cookies.has("__Host-fp_session"));
 });
 
 let failed = false;

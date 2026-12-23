@@ -1,13 +1,15 @@
-/** The website: joining, connecting Ford, consent for agents, approvals and settings. */
+/** The website: signing in with Ford, consent for agents, approvals and settings. */
 import { AuthorizationError, CimdFetchError } from "@cloudflare/workers-oauth-provider";
 import { readBody } from "./body";
 import { sameText, sha256 } from "./crypto";
 import { type AgentProps, type Env, takeLimits, userStub } from "./env";
+import { PENDING_MAX_AGE_S } from "./ford/auth";
 import { findRegion, REGIONS } from "./ford/regions";
 import { Html, html, page, redirect, STYLE } from "./html";
-import { LIMITS, networkOf } from "./limits";
+import { LIMITS } from "./limits";
+import { finishSignIn, PENDING_COOKIE, readSignIn, type Started, startSignIn } from "./signin";
 import { COMMANDS, findCommand, WARNINGS } from "./tools";
-import type { Account, CommandRequest, User } from "./user";
+import { type Account, type CommandRequest, SESSION_S, type User } from "./user";
 
 export const SCOPE = "vehicle";
 const SESSION_COOKIE = "__Host-fp_session";
@@ -32,9 +34,13 @@ function cookie(request: Request, name: string): string {
   return "";
 }
 
-const setCookie = (name: string, value: string, maxAgeS: number): Headers =>
-  new Headers({ "Set-Cookie": `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAgeS}` });
+/** Adds a cookie to `headers`. A `maxAgeS` of 0 removes it. */
+function setCookie(name: string, value: string, maxAgeS: number, headers = new Headers()): Headers {
+  headers.append("Set-Cookie", `${name}=${value}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=${maxAgeS}`);
+  return headers;
+}
 
+/** `secret` is a cookie that no page or script can read. */
 const csrfOf = (secret: string): Promise<string> => sha256(`csrf/${secret}`);
 const hidden = (name: string, value: string): Html => html`<input type="hidden" name="${name}" value="${value}">`;
 const error = (text: string | null): Html | null => (text ? html`<p class="error" role="alert">${text}</p>` : null);
@@ -97,48 +103,65 @@ async function get(request: Request, url: URL, env: Env): Promise<Response> {
   const requestId = /^\/requests\/([\w-]+)$/.exec(path)?.[1];
   if (path !== "/" && path !== "/ford" && path !== "/authorize" && !requestId) return messagePage("Page not found", "There is nothing at this address.", 404);
   const v = await visitor(request, env);
-  if (!v) return welcomePage(path === "/" ? "/" : safeNext(path + url.search));
-  if (path === "/ford") return fordPage(v, safeNext(url.searchParams.get("next") ?? ""));
+  if (path === "/ford") return signInPage(request, env, safeNext(url.searchParams.get("next") ?? ""));
+  if (!v) return signInPage(request, env, safeNext(path + url.search));
   if (path === "/authorize") return consentPage(request, url, env, v);
   if (requestId) return requestPage(v, requestId);
   return homePage(env, v);
 }
 
-function welcomePage(next: string, problem: string | null = null, status = 200, headers = new Headers()): Response {
-  const why = next.startsWith("/authorize") ? "An AI agent wants to connect to your Ford. Sign in first."
-    : next.startsWith("/requests") ? "An AI agent wants your approval. Sign in to see what for."
-    : "Let an AI agent check your Ford, and ask you before it does anything to it.";
-  return page("Sign in", html`
-<h1>Your Ford, through your AI agent</h1>
-<p>${why}</p>
-${error(problem)}
-<section>
-<h2>Sign in</h2>
-<form method="post" action="/login">
-${hidden("next", next)}
-<label for="key">Account key</label>
-<input id="key" name="key" type="password" autocomplete="current-password" required>
-<button>Sign in</button>
-</form>
-</section>
-<section>
-<h2>New here?</h2>
-<p>Create an account here, then connect your own Ford account to it. Connecting Ford takes a computer, not a phone.</p>
-<form method="post" action="/join">
-${hidden("next", next)}
-<button class="plain">Create account</button>
-</form>
-</section>`, { status, headers });
+interface SignInOptions {
+  problem?: string;
+  status?: number;
+  headers?: Headers;
+  /** The sign-in to show. Without it, the one in the browser's cookie or else a new one. */
+  started?: Started | null;
 }
 
-function keyPage(key: string, next: string, headers?: Headers): Response {
-  return page("Your account key", html`
-<h1>Save your account key</h1>
-<p>It is the only way to sign in from another browser, and it is shown only now. Keep it in your password manager, and never give it to an AI agent: whoever has it can approve commands.</p>
+/**
+ * The only way in: the user signs in on Ford's site and pastes the link it ends at. The page works the same
+ * whether they are new, back, or signed in already and connecting Ford again.
+ */
+async function signInPage(request: Request, env: Env, next: string, { problem, status = 200, headers = new Headers(), started }: SignInOptions = {}): Promise<Response> {
+  // Opening the page again, or in a second tab, must not break the sign-in that is already under way. An older
+  // one is replaced, because it could run out while the user is on Ford's site.
+  const s = started ?? (await readSignIn(env, cookie(request, PENDING_COOKIE), PENDING_MAX_AGE_S / 2)) ?? (await startSignIn(env, REGIONS[0]!.key))!;
+  setCookie(PENDING_COOKIE, s.sealed, PENDING_MAX_AGE_S, headers);
+  const csrf = hidden("csrf", await csrfOf(s.sealed));
+  const { scheme } = findRegion(s.region)!;
+  const why = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
+    : next.startsWith("/requests") ? "An AI agent wants your approval. Sign in with your FordPass account to see what for."
+    : "Let an AI agent check your Ford, and ask you before it does anything to it. Sign in with your FordPass account.";
+  return page("Sign in with Ford", html`
+<h1>Sign in with Ford</h1>
+<p>${why}</p>
+${error(problem ?? null)}
+<section class="notice">
+<h2>Before you start</h2>
+<p>This uses Ford's private app API. Ford may block it, or lock a FordPass account that uses it, which would lock you out of the FordPass app too. A second FordPass account that shares the vehicle is safer.</p>
+<p>You sign in on Ford's own page, so this site never sees your password. It keeps the access Ford gives it, encrypted. Whoever runs this site could use that access, so go on only if you trust them.</p>
+</section>
 <section>
-<code class="secret">${key}</code>
-<a class="button" href="${next === "/" ? "/ford" : next}">I saved it, continue</a>
-</section>`, headers ? { headers } : {});
+<h2>On a computer, not a phone</h2>
+<form method="post" action="/ford/start" class="inline">
+${csrf}${hidden("next", next)}
+<label for="region">Where your FordPass account is registered</label>
+<select id="region" name="region">${REGIONS.map((r) => html`<option value="${r.key}"${r.key === s.region && html` selected`}>${r.label}</option>`)}</select>
+<button class="plain">Change</button>
+</form>
+<ol>
+<li>Open a new tab, press F12 to open the developer tools, and choose <strong>Network</strong>.</li>
+<li>Right-click <a href="${s.url}" target="_blank" rel="noreferrer noopener">Ford's sign-in page</a>, copy the link, and open it in that tab.</li>
+<li>Sign in. The page then keeps spinning, which is expected.</li>
+<li>The last request in the list starts with <code>${scheme}://userauthorized/</code>. Right-click it, copy its whole URL, and paste it here. Don't give it to anyone else, or to an agent.</li>
+</ol>
+<form method="post" action="/ford/finish">
+${csrf}${hidden("next", next)}
+<label for="link">The link you copied</label>
+<textarea id="link" name="link" autocomplete="off" spellcheck="false" placeholder="${scheme}://userauthorized/?state=…&code=…" required></textarea>
+<button>Sign in</button>
+</form>
+</section>`, { status, headers });
 }
 
 async function homePage(env: Env, v: Visitor, problem: string | null = null): Promise<Response> {
@@ -183,7 +206,7 @@ ${past.length > 0 && html`<section>
 <h2>Your account</h2>
 <div class="actions">
 <form method="post" action="/logout">${hidden("csrf", v.csrf)}<button class="plain">Sign out</button></form>
-<form method="post" action="/new-key">${hidden("csrf", v.csrf)}<button class="plain">Replace account key</button></form>
+<form method="post" action="/logout/everywhere">${hidden("csrf", v.csrf)}<button class="plain">Sign out in every browser</button></form>
 </div>
 <details>
 <summary>Delete my data</summary>
@@ -200,47 +223,10 @@ const STATE_WORDS: Record<CommandRequest["state"], string> = {
 };
 
 function fordSummary(a: Account, v: Visitor): Html {
-  if (a.ford === "none") return html`<p>Not connected.</p><a class="button" href="/ford">Connect Ford</a>`;
+  if (a.ford === "none") return html`<p>Not connected.</p><a class="button" href="/ford">Sign in with Ford</a>`;
   return html`<p>${a.ford === "connected" ? html`<span class="good">Connected</span>` : html`<span class="bad">Ford ended the session</span>`} (${findRegion(a.fordRegion)?.label ?? a.fordRegion})</p>
-<div class="actions"><a class="button plain" href="/ford">Connect again</a>
+<div class="actions"><a class="button plain" href="/ford">Sign in with Ford again</a>
 <form method="post" action="/ford/disconnect">${hidden("csrf", v.csrf)}<button class="danger">Disconnect Ford</button></form></div>`;
-}
-
-async function fordPage(v: Visitor, next: string, problem: string | null = null): Promise<Response> {
-  const pending = await v.user.fordPending(v.secret);
-  const region = findRegion(pending?.region ?? "");
-  const start = html`
-<form method="post" action="/ford/start">
-${hidden("csrf", v.csrf)}${hidden("next", next)}
-<label for="region">Where is your FordPass account registered?</label>
-<select id="region" name="region">${REGIONS.map((r) => html`<option value="${r.key}"${r.key === (region?.key ?? "usa") && html` selected`}>${r.label}</option>`)}</select>
-<button${pending !== null && html` class="plain"`}>${pending ? "Get a new link" : "Continue"}</button>
-</form>`;
-  const steps = pending && region && html`
-<section>
-<h2>Sign in on Ford's site</h2>
-<ol>
-<li>On a computer, open a new tab, press F12 to open the developer tools, and choose <strong>Network</strong>.</li>
-<li>Right-click <a href="${pending.url}" target="_blank" rel="noreferrer noopener">Ford's sign-in page</a>, copy the link, and open it in that tab.</li>
-<li>Sign in. The page then keeps spinning, which is expected.</li>
-<li>The last request in the list starts with <code>${region.scheme}://userauthorized/</code>. Right-click it, copy its whole URL, and paste it here.</li>
-</ol>
-<form method="post" action="/ford/finish">
-${hidden("csrf", v.csrf)}${hidden("next", next)}
-<label for="link">The link you copied</label>
-<textarea id="link" name="link" autocomplete="off" spellcheck="false" placeholder="${region.scheme}://userauthorized/?state=…&code=…" required></textarea>
-<button>Connect Ford</button>
-</form>
-</section>`;
-  return page("Connect Ford", html`
-<h1>Connect your Ford account</h1>
-<p>You sign in on Ford's own page, so this site never sees your password. It keeps the access Ford gives it encrypted, and never shows it to an agent.</p>
-${error(problem)}
-${steps}
-${pending ? html`<section>${start}</section>` : html`<section class="notice"><h2>Before you start</h2>
-<p>This uses Ford's private app API. Ford may block it, or lock a FordPass account that uses it, which would lock you out of the FordPass app too. A second FordPass account that shares the vehicle is safer.</p>
-<p>Whoever runs this site could use the access you give it, so connect only if you trust them.</p></section>
-<section>${start}</section>`}`, { status: problem ? 400 : 200 });
 }
 
 async function requestPage(v: Visitor, id: string): Promise<Response> {
@@ -282,19 +268,16 @@ ${plate}
 
 async function post(request: Request, url: URL, env: Env, form: Form): Promise<Response> {
   const path = url.pathname;
-  if (path === "/login") return login(request, env, form);
-  if (path === "/join") return join(request, env, form);
+  if (path === "/ford/start" || path === "/ford/finish") return signIn(request, path, env, form);
   const v = await visitor(request, env);
   if (!v || !sameText(field(form, "csrf"), v.csrf)) return messagePage("You were signed out", "Sign in and try again. Nothing was changed.", 403);
   const { user, secret } = v;
-  const next = safeNext(field(form, "next"));
-  const fordUrl = next === "/" ? "/ford" : `/ford?next=${encodeURIComponent(next)}`;
   switch (path) {
     case "/authorize": return consentAnswer(request, env, v, form);
     case "/logout":
-      await user.logout(secret);
+    case "/logout/everywhere":
+      await user.logout(secret, path !== "/logout");
       return redirect("/", setCookie(SESSION_COOKIE, "", 0));
-    case "/new-key": return keyPage(await user.newKey(secret), "/");
     case "/commands":
       await user.setCommands(secret, form.get("command") ?? []);
       return redirect("/");
@@ -302,16 +285,6 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
       await user.removeAgent(secret, field(form, "id"));
       await revokeGrants(env, v.userId, field(form, "id"));
       return redirect("/");
-    case "/ford/start": {
-      const problem = await user.fordStart(secret, field(form, "region"));
-      return problem ? fordPage(v, next, problem) : redirect(fordUrl);
-    }
-    case "/ford/finish": {
-      const wait = await takeLimits(env, LIMITS.ford(networkOf(request)));
-      if (wait > 0) return messagePage("Too many Ford sign-ins", waitText(wait), 429, retryAfter(wait));
-      const problem = await user.fordFinish(secret, field(form, "link"));
-      return problem ? fordPage(v, next, problem) : redirect(next);
-    }
     case "/ford/disconnect":
       await user.fordDisconnect(secret);
       return redirect("/");
@@ -329,35 +302,36 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
   return messagePage("Page not found", "There is nothing at this address.", 404);
 }
 
-async function login(request: Request, env: Env, form: Form): Promise<Response> {
+/** The two forms of the sign-in page. Nobody is signed in yet, so the cookie of the started sign-in takes the session's place. */
+async function signIn(request: Request, path: string, env: Env, form: Form): Promise<Response> {
   const next = safeNext(field(form, "next"));
-  const wait = await takeLimits(env, LIMITS.login(networkOf(request)));
-  if (wait > 0) return welcomePage(next, `Too many tries. ${waitText(wait)}`, 429, retryAfter(wait));
-  const headers = await openSession(env, field(form, "key").trim());
-  return headers ? redirect(next, headers) : welcomePage(next, "That account key is wrong.", 403);
-}
-
-/** Anyone may have an account. It is worth nothing until its owner connects their own Ford account. */
-async function join(request: Request, env: Env, form: Form): Promise<Response> {
-  const next = safeNext(field(form, "next"));
-  const wait = await takeLimits(env, LIMITS.join(networkOf(request)));
-  if (wait > 0) return welcomePage(next, `Too many new accounts right now. ${waitText(wait)}`, 429, retryAfter(wait));
-  const key = await env.USER.get(env.USER.newUniqueId()).create();
-  return keyPage(key, next, (await openSession(env, key))!);
-}
-
-/** The session cookie for an account key, or null when the key is wrong. */
-async function openSession(env: Env, key: string): Promise<Headers | null> {
-  const [, userId = "", keySecret = ""] = /^fpk_([0-9a-f]{64})_([\w-]{43})$/.exec(key) ?? [];
-  const secret = await userStub(env, userId)?.login(keySecret);
-  return secret ? setCookie(SESSION_COOKIE, `${userId}.${secret}`, 30 * 86_400) : null;
+  const sealed = cookie(request, PENDING_COOKIE);
+  if (!sealed || !sameText(field(form, "csrf"), await csrfOf(sealed))) {
+    return signInPage(request, env, next, { problem: "That page was out of date, or belongs to another browser. Use the link below.", status: 403 });
+  }
+  if (path === "/ford/start") {
+    const started = await startSignIn(env, field(form, "region"));
+    return started ? signInPage(request, env, next, { started }) : signInPage(request, env, next, { problem: "That region is not supported.", status: 400 });
+  }
+  const done = await finishSignIn(request, env, sealed, field(form, "link"));
+  if (!("secret" in done)) {
+    const same = await readSignIn(env, sealed);
+    if ("waitS" in done) return signInPage(request, env, next, { problem: `Too many Ford sign-ins. ${waitText(done.waitS)}`, status: 429, headers: retryAfter(done.waitS), started: same });
+    if (done.again) return signInPage(request, env, next, { problem: done.problem, status: 400, started: same });
+    const started = await startSignIn(env, same?.region ?? REGIONS[0]!.key);
+    return signInPage(request, env, next, { problem: `${done.problem} Start again with the new link below.`, status: 400, started });
+  }
+  // This browser may have been signed in already, perhaps as someone else.
+  const before = await visitor(request, env);
+  await before?.user.logout(before.secret);
+  return redirect(next, setCookie(SESSION_COOKIE, `${done.userId}.${done.secret}`, SESSION_S, setCookie(PENDING_COOKIE, "", 0)));
 }
 
 // ---- Consent for an agent
 
 async function consentPage(request: Request, url: URL, env: Env, v: Visitor): Promise<Response> {
   try {
-    // Before anything is fetched or stored for the agent, so that takes more than a free account here.
+    // Before anything is fetched or stored for the agent, so that takes a Ford account.
     if ((await v.user.account(v.secret)).ford === "none") return redirect(`/ford?next=${encodeURIComponent(url.pathname + url.search)}`);
     const wait = await takeLimits(env, LIMITS.consent(v.userId));
     if (wait > 0) return messagePage("Too many agents at once", waitText(wait), 429, retryAfter(wait));
@@ -424,7 +398,7 @@ function consentProblem(e: unknown): Response {
 }
 
 /** Ends the OAuth grants of one agent, or of all of them. Their access already ended in the user's object. */
-async function revokeGrants(env: Env, userId: string, agentId?: string): Promise<void> {
+export async function revokeGrants(env: Env, userId: string, agentId?: string): Promise<void> {
   let cursor: string | undefined;
   do {
     const found = await env.OAUTH_PROVIDER.listUserGrants(userId, cursor ? { cursor } : {});

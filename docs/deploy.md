@@ -7,7 +7,7 @@ You need:
 - a Cloudflare account. You don't need a domain
 - your own copy of this code in a GitHub repository. Get it with `git clone https://github.com/ianjwhite99/fordpass-mcp.git`
 
-**Anyone with a FordPass account can sign in to your server once they know its address.** There is no list of allowed people. They then trust you with their vehicles, so share the address with care.
+**Anyone with a FordPass account can sign in to your server once they know its address.** There is no list of allowed people, so share the address with care.
 
 ## 1. Set your address
 
@@ -55,7 +55,7 @@ The server needs one secret, `TOKEN_KEY`. It is one of the two keys that Ford's 
 ## 4. Check it
 
 1. Open your address. A certificate error in the first few minutes usually means that the certificate is still being issued.
-2. Add `https://<your address>/mcp` to your agent and sign in.
+2. Choose your agent on that page, follow its steps and sign in. They already contain your own address, which comes from `PUBLIC_ORIGIN`. The README shows the address of another server.
 3. Ask your agent for the vehicle's status before you use any command.
 
 If signing in or reading the status fails, stop. Trying again and again could get the Ford account locked.

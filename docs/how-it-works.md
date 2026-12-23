@@ -17,7 +17,7 @@ Each command is sent to the vehicle once. If no answer comes back, the result is
 
 **In the app.** If the agent's app supports MCP 2026-07-28 with form elicitation, the app itself shows the question, with a button to accept and one to decline. The command is sent only if the app says that you accepted, within 5 minutes, for the same agent, command and vehicle, and once. The model can't accept for you, because none of the tool's arguments approves anything.
 
-[Claude's docs](https://claude.com/docs/connectors/building/elicitation) list where Claude shows such questions.
+[Claude's docs](https://claude.com/docs/connectors/building/elicitation) list where Claude shows such questions. Cursor and VS Code say that they can show questions too, but not whether they do so with this version of MCP, so expect to be asked in the chat there. The same goes for ChatGPT and Codex.
 
 **In the chat.** Any other app can't show the question, so the agent has to ask you. Its first call sends nothing and returns the question with a one-time code. The agent calls again with the code after you say yes. **The server can't see the chat.** The code proves that there was a first call, not that you were asked.
 
@@ -26,6 +26,24 @@ Once an app has been able to show the question, a yes in the chat no longer coun
 **Test your app.** The question has no fields, and some apps handle that badly. OpenCode has [a reported bug](https://github.com/anomalyco/opencode/issues/63463) where it accepts such a question without showing it, and the server can't tell that from a real yes. Before you rely on "Ask me", set `lock_vehicle` to it, ask your agent to lock the doors, and check that the question appears.
 
 For a command that no agent should ever use, choose **Off**.
+
+## Which apps can connect
+
+An app registers itself, either with a published ID (Client ID Metadata Document) or through dynamic client registration. It has to use the authorization code flow with PKCE (S256). The answer can go to:
+
+| Where the app takes the answer | Accepted |
+|---|---|
+| An `https://` address that the app registered | Yes, if it matches exactly |
+| `http://localhost`, `http://127.0.0.1` or `http://[::1]` | Yes, on any port |
+| An app's own link type, such as `cursor://` or `myapp://` | No. An app can list one next to an address above, but can't use it |
+| Any other `http://` address | No |
+
+**A forwarding page can get stuck.** After you select **Connect**, Chrome and Edge let the page go on only to the address that the app registered. If that address forwards to another host or opens an app, the browser stops there and nothing seems to happen. This concerns two apps:
+
+- **Cursor**, now called Grok Build, when it signs in through `www.cursor.com`. The `CLIENT_ID` in our steps is Cursor's own published ID. With an ID set, its desktop app takes the answer at `localhost` instead. Its website and its phone app can't connect this way.
+- **VS Code**, but only when it can't use its usual port, 33418, and signs in through `vscode.dev`. Close what uses the port and try again.
+
+**What has been tried,** in December 2026, against a copy of the server with a mock Ford: Codex 0.180.0 and Claude Code 2.1.357 connected with the commands in the README. For the Claude app, ChatGPT, Cursor and VS Code, only their registration and return address were tried, in Chrome, and not the apps themselves. Their steps come from their own help pages.
 
 ## Who is who
 
@@ -56,7 +74,7 @@ Only a browser that is signed in, or an agent that is connected, and only togeth
 
 So the stored data and `TOKEN_KEY` together don't open the tokens. If every browser is signed out and every agent disconnected, nobody can open them any more, and the user signs in with Ford again.
 
-**What this can't do.** The server has to use a token in the clear while it talks to Ford for you, so for that moment it is in the server's memory. Whoever runs the server could deploy changed code that catches it, or the browser's or agent's secret. The code at `/source` comes from the same build as the server, but a page can't prove that. Only running your own copy removes this trust.
+**What this can't do.** The server has to use a token in the clear while it talks to Ford for you, so for that moment it is in the server's memory. Whoever runs the server could deploy changed code that catches it, or the browser's or agent's secret. The code at `/source` comes from the same build as the server, but a page can't prove that. If you want to rule that out, run your own copy.
 
 What else is stored, such as VINs and the last commands, is not protected this way.
 

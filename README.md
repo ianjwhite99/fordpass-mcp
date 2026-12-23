@@ -29,27 +29,157 @@ FordPass accounts from North America, Europe, Australia, New Zealand and South A
 
 ## Get started
 
-1. **Choose a server.** Use the one at `https://fordpass.ianwhite.workers.dev` if you [trust whoever runs it](#security), or [host your own](docs/deploy.md) and use its address instead.
-2. **Add it to your agent.** The address is `https://fordpass.ianwhite.workers.dev/mcp`. For Claude Code:
+Use a computer with Chrome or Edge, because a phone can't show the link you need when you sign in. These steps use the server at `fordpass.ianwhite.workers.dev`. You can also [host your own](docs/deploy.md) and use its address instead.
 
-   ```sh
-   claude mcp add --transport http fordpass https://fordpass.ianwhite.workers.dev/mcp
+### 1. Add it to your agent
+
+Open the one you use. [The server's site](https://fordpass.ianwhite.workers.dev) has the same steps. The address is always:
+
+```
+https://fordpass.ianwhite.workers.dev/mcp
+```
+
+<details open>
+<summary><strong>Claude app</strong></summary>
+
+1. Open [Claude's connectors page](https://claude.ai/customize/connectors).
+2. Select **Add**, then **Add custom connector**.
+3. Paste the address, select **Continue**, then **Add**.
+4. Select **Connect**. The server's site opens.
+
+On a Team or Enterprise plan, an owner has to add it first. Then you only select **Connect**.
+
+</details>
+
+<details>
+<summary><strong>Claude Code</strong></summary>
+
+Run these two commands in a terminal. The second one opens the server's site.
+
+```sh
+claude mcp add --transport http --scope user fordpass https://fordpass.ianwhite.workers.dev/mcp
+claude mcp login fordpass
+```
+
+</details>
+
+<details>
+<summary><strong>ChatGPT</strong></summary>
+
+1. Open [ChatGPT's plugins page](https://chatgpt.com/plugins).
+2. Select the plus button, then **Add custom MCP server**.
+3. Enter a name, such as FordPass, and paste the address as the **Server URL**.
+4. Choose **OAuth** for authentication. Tick **I understand and want to continue**, then select **Create as a plugin**.
+5. Install the new plugin and connect it. The server's site opens.
+6. In a chat, type `@` and choose the plugin.
+
+OpenAI lists this for Business, Enterprise and Edu plans, on the web only. On Business, an admin or owner has to add it.
+
+</details>
+
+<details>
+<summary><strong>Codex</strong></summary>
+
+Run this command in a terminal. It opens the server's site by itself.
+
+```sh
+codex mcp add fordpass --url https://fordpass.ianwhite.workers.dev/mcp
+```
+
+Codex's editor extension and the ChatGPT desktop app on the same computer use it too.
+
+</details>
+
+<details>
+<summary><strong>Cursor</strong></summary>
+
+Cursor's desktop app is now called Grok Build. The steps work for both.
+
+1. In your home folder, open the file `.cursor/mcp.json`, or create it.
+2. Paste this. If the file lists other servers already, add only the `fordpass` part.
+
+   ```json
+   {
+     "mcpServers": {
+       "fordpass": {
+         "url": "https://fordpass.ianwhite.workers.dev/mcp",
+         "auth": {
+           "CLIENT_ID": "https://cursor.com/oauth/mcp-client.json"
+         }
+       }
+     }
+   }
    ```
 
-3. **Sign in with Ford.** Your agent opens a page that takes you through it. [The steps are below](#sign-in-with-ford).
-4. **Approve the agent** on the page that follows.
+3. Save the file and restart the app.
+4. Open **Customize**, then **MCPs**, and sign in to fordpass. The server's site opens.
 
-## Sign in with Ford
+Keep the `auth` part. Without it, signing in can get stuck in Chrome and Edge.
 
-Ford has no public sign-in for this, so the first time takes a few steps. Use a computer with Chrome or Edge, because a phone can't show the link you need.
+</details>
 
-1. On the server's page, select **Open Ford's sign-in page**. Don't sign in yet.
-2. In Ford's tab, open the developer tools with Ctrl+Shift+J, or Cmd+Option+J on a Mac, and choose **Network**.
+<details>
+<summary><strong>VS Code</strong></summary>
+
+This needs GitHub Copilot in VS Code.
+
+1. Press Ctrl+Shift+P, or Cmd+Shift+P on a Mac, and run **Chat: Open Customizations**.
+2. Select **MCP Servers**, then **Add Server** (+) in the **User** group.
+3. Choose **HTTP** and paste the address.
+4. Enter `fordpass` as the ID. Select **Global**, then **Copilot Global**.
+5. When VS Code asks, trust the server and sign in. The server's site opens.
+
+</details>
+
+<details>
+<summary><strong>Custom</strong></summary>
+
+For any other agent that can use a remote MCP server. Enter these in its settings:
+
+| Setting | Value |
+|---|---|
+| Address | `https://fordpass.ianwhite.workers.dev/mcp` |
+| Transport | Streamable HTTP, often just called HTTP |
+| Sign-in | OAuth. Leave the client ID and secret empty, because the app registers itself. There is no API key. |
+
+If it uses a JSON file, this form is common. Check your app's help for the file's place and names.
+
+```json
+{
+  "mcpServers": {
+    "fordpass": {
+      "type": "http",
+      "url": "https://fordpass.ianwhite.workers.dev/mcp"
+    }
+  }
+}
+```
+
+The app has to finish signing in at an `https://` address or on your own computer (`localhost`). The server refuses apps that only use a link of their own, such as `myapp://`. [How it works](docs/how-it-works.md#which-apps-can-connect) has the details.
+
+</details>
+
+### 2. Sign in with Ford
+
+Ford has no public sign-in for this, so it takes a few steps. The site shows them too.
+
+1. Select **Open Ford's sign-in page**. Don't sign in yet.
+2. In Ford's tab, press Ctrl+Shift+J, or Cmd+Option+J on a Mac. In the panel that opens, choose **Network**.
 3. Sign in. The page seems stuck afterwards, which is expected.
 4. Near the end of the list, find the line with a name that starts with `?state=` or `?code=`. Right-click it and choose **Copy > Copy URL**.
-5. Paste the link on the server's page and select **Sign in**.
+5. Paste the link on the server's site and select **Sign in**.
 
 The link holds a one-time code, which the server trades for a token from Ford. Never paste it anywhere else or give it to an agent. Your password is only ever typed on Ford's site.
+
+Then check what the agent will be able to do, and select **Connect**.
+
+### 3. Turn off what you don't want
+
+Every command is allowed at first, unlocking and starting included. Open [the server's site](https://fordpass.ianwhite.workers.dev), find **Permissions**, choose **Off** for a command and select **Save permissions**. To do this before an agent connects, sign in on the site first.
+
+### 4. Try it
+
+Ask your agent "Is my Ford locked?"
 
 The browser stays signed in for 30 days. An agent stays connected as long as it is used at least once every 30 days.
 
@@ -65,13 +195,12 @@ For a limit that holds for every agent, open your server's address in a browser 
 | **Ask me** | The server adds its own yes-or-no question each time, even if the app is set to always allow. |
 | **Off** | The command is refused. |
 
-"Ask me" is strongest in apps that can show the question themselves. In other apps the agent has to ask you in the chat, and the server can't check that it did. [How it works](docs/how-it-works.md#ask-me) has the details, including how to test your app.
+"Ask me" is strongest in apps that can show the question themselves, such as Claude and Claude Code. In other apps the agent has to ask you in the chat, and the server can't check that it did. [How it works](docs/how-it-works.md#ask-me) has the details, including how to test your app.
 
 ## Security
 
-Whoever runs a server could change it so that it takes over the vehicles of everyone who uses it. Sign in only to a server whose owner you trust, or run your own.
-
-- Whoever runs the server can't decrypt the saved Ford tokens. The key is held only by the user's signed-in browsers and connected agents. You still have to trust them to run this code unchanged, because the server uses a token in the clear while it talks to Ford.
+- The saved Ford tokens are encrypted, and whoever runs the server can't decrypt them from what is stored. The key is held only by the user's signed-in browsers and connected agents.
+- The server decrypts a token only when the user or an agent uses it. [How it works](docs/how-it-works.md#who-can-open-fords-tokens) says what that protects and what it doesn't.
 - Ford's tokens are sent only to Ford and its vehicle service.
 - Each user's data is kept apart from every other user's.
 - You can disconnect an agent, disconnect Ford or delete your data at any time.
@@ -108,6 +237,7 @@ None of these contacts Ford or needs a Cloudflare account.
 | `src/limits.ts`, `src/body.ts` | Rate and size limits |
 | `src/signin.ts` | Signing in with Ford |
 | `src/web.ts`, `src/html.ts` | The website |
+| `src/connect.ts` | The steps for connecting each agent. A test keeps those above the same |
 | `src/source.ts`, `scripts/publish-source.mjs` | The source code pages, and the copy for Git at `/source.git` |
 | `src/ford/` | Ford's sign-in and vehicle service |
 

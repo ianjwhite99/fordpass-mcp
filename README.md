@@ -1,6 +1,6 @@
 # FordPass MCP server
 
-An [MCP](https://modelcontextprotocol.io) server that lets an AI agent read your Ford's status through your own FordPass account. It can also lock, unlock, remote start and so on, but only the commands you allow, and only after you approve each one.
+An [MCP](https://modelcontextprotocol.io) server that lets an AI agent read your Ford's status through your own FordPass account. It can also lock, unlock, remote start and so on. You choose for each command whether agents can't use it, have to ask you each time, or may use it without asking.
 
 It is written in TypeScript, runs on Cloudflare Workers' free plan, and is open to anyone. People add `https://fordpass.dorne.dev/mcp` to their AI agent and sign in with their FordPass account. There is no other account or password.
 
@@ -95,15 +95,26 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 
    This takes a computer, because a phone's browser can't show that link. The steps are for Chrome and Edge. They were checked in Chrome 159 with a stand-in for Ford's page, not with the real one. A whole Console line with the link in it ("Failed to launch 'fordapp://userauthorized/...'") can be pasted too, but Chrome 159 no longer shows the link there.
 3. Approve the agent on the page that follows.
-4. Commands are off. Tick the ones agents may ask for on the settings page, `https://fordpass.dorne.dev`.
+4. Commands are off. On the settings page, `https://fordpass.dorne.dev`, choose for each one:
+   - **Off:** agents can't use it.
+   - **Ask me:** your agent's app shows you a yes-or-no question each time, and the command is sent only if you say yes.
+   - **Allow without asking:** the agent decides. Your app may still ask you before it uses a tool, which this server neither sees nor controls.
+
+   The choices apply to every agent you connect. Commands you ticked before there were these choices are set to **Ask me**.
 
 If you open `https://fordpass.dorne.dev/mcp` in a browser, you get to the same sign-in page, or to the settings if you are signed in.
 
-A browser stays signed in for 30 days, so another agent in the same browser only needs step 3. After that, signing in takes the same steps again. In another browser, sign in with the same FordPass account and you reach the same settings, agents and commands. Approving a command also takes a browser that is signed in, so in practice a computer, not a phone.
+A browser stays signed in for 30 days, so another agent in the same browser only needs step 3. After that, signing in takes the same steps again. In another browser, sign in with the same FordPass account and you reach the same settings, agents and commands. Approving a command doesn't need the website.
+
+### Apps that can ask you
+
+"Ask me" needs an app that supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. This has been tested with the official MCP client, but not with Claude itself yet.
+
+In an app that can't ask, an "Ask me" command isn't sent, and the agent is told why. Reading the vehicle's status works in either case.
 
 ### Accounts from before
 
-Earlier versions had an account key. Those accounts can't be matched to a Ford user, so they are not carried over. After the update, an agent that was connected to one gets "unauthorized" the next time it is used, and that erases the old account, with its Ford tokens, settings and history. Connect the agent again and sign in with Ford, then tick your commands again. The Ford account and the vehicle aren't affected. The data of an old account that nothing ever contacts again stays, with its Ford tokens encrypted.
+Earlier versions had an account key. Those accounts can't be matched to a Ford user, so they are not carried over. After the update, an agent that was connected to one gets "unauthorized" the next time it is used, and that erases the old account, with its Ford tokens, settings and history. Connect the agent again and sign in with Ford, then choose your commands again. The Ford account and the vehicle aren't affected. The data of an old account that nothing ever contacts again stays, with its Ford tokens encrypted.
 
 ## Tools
 
@@ -112,7 +123,7 @@ Earlier versions had an account key. Those accounts can't be matched to a Ford u
 | `sign_in_status` | Whether Ford is connected, and where to connect it |
 | `list_vehicles` | Vehicles on the account |
 | `vehicle_status` | Latest reported state. It doesn't wake the vehicle |
-| `command_status` | What became of a command the agent asked for |
+| `command_status` | What became of a command, if the vehicle took over 20 seconds to answer |
 | `lock_vehicle`, `unlock_vehicle` | Doors |
 | `remote_start`, `cancel_remote_start` | Remote start |
 | `horn_and_lights` | Horn and lights for about 3 seconds |
@@ -123,8 +134,9 @@ Everything from `lock_vehicle` down is a command.
 
 ## How it stays safe
 
-- **Approval.** A command tool only returns a link. The command is sent when its user, signed in on the website, presses "Allow once" within 5 minutes. Agents can't do that with their token. MCP's own way of asking (elicitation) isn't used, because the answer would come through the agent's client, which could make it up.
-- **Its limit.** An agent that controls your signed-in browser can do whatever you can. So can anyone who can sign in to your FordPass account, and people who share one share the account here.
+- **Approval.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again with a clear yes within 5 minutes, from the same agent and for the same command and vehicle. A yes works once. The model can't give it, because it only fills in the tool's arguments, and none of them approves anything.
+- **Its limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest app could make up a yes. Connect only apps you trust, and leave commands off that you don't need.
+- **Browsers.** An agent that controls your signed-in browser can do whatever you can. So can anyone who can sign in to your FordPass account, and people who share one share the account here.
 - **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. Whoever runs the server has `TOKEN_KEY` and could decrypt them.
 - **Each user** has a separate Durable Object. An agent's token leads to one user's object only.
 - **Disconnecting** an agent takes effect at once, and so does deleting an account. "Sign out in every browser" on the settings page ends all sessions.
@@ -144,7 +156,7 @@ The id is the `oid` of the ID token, or `sub` when `oid` holds no id. Microsoft 
 | What | Limit |
 |---|---|
 | Reading vehicle data | 30 an hour per user |
-| Asking for commands | 20 an hour per user, 5 waiting at a time |
+| Commands, sent or asked about | 20 an hour per user, 5 waiting for an answer at a time |
 | `refresh_vehicle` | 24 a day per vehicle |
 | Ford sign-ins | 20 an hour and 50 a day per network, 300 a day in total, 10 an hour per Ford account |
 | New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
@@ -160,7 +172,7 @@ Requests are also limited in size: 64 KB for `/mcp` and the website's forms, and
 
 The free plan also allows only 1,000 KV writes a day in total. Connecting an agent takes a few, and one that is in use all day takes about 12 to renew its access, so expect trouble at about 80 such agents. The paid plan has no daily limit. The free plan's limit of 10 ms of CPU time a request hasn't been checked on Cloudflare.
 
-The server speaks MCP versions 2025-03-26 to 2025-11-25. Clients that support only 2026-07-28 or later can't use it.
+The server speaks MCP versions 2025-03-26 to 2025-11-25 and 2026-07-28. Only the last one lets it ask the user something.
 
 ## Test
 

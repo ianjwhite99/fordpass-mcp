@@ -9,6 +9,8 @@ export interface Tool {
   readOnly: boolean;
   /** Whether the user has to say yes each time. */
   asks?: boolean;
+  /** Whether that yes counts only in the popup of the agent's app, because the app has said that it can show one. */
+  popupOnly?: boolean;
 }
 
 export interface CommandTool extends Tool {
@@ -17,8 +19,11 @@ export interface CommandTool extends Tool {
   title: string;
 }
 
-/** Whether agents may use a command: never, after the user says yes, or freely. */
-export const MODES = ["off", "ask", "allow"] as const;
+/**
+ * What this server does with a command: send it, ask the user first, or refuse it. Every account starts with "allow",
+ * because the agent's app has its own permission setting for each tool, and a second question would overrule it.
+ */
+export const MODES = ["allow", "ask", "off"] as const;
 export type Mode = (typeof MODES)[number];
 
 const VIN = { name: "vin", about: "The vehicle's VIN. Leave it out if the account has only one vehicle.", required: false };
@@ -48,7 +53,7 @@ export const WARNINGS: Partial<Record<Command, string>> = {
 
 /** The command as an agent sees it in this mode. */
 export const inMode = (c: CommandTool, mode: Mode): Tool => ({
-  ...c, asks: mode === "ask", about: `${c.about} ${mode === "ask" ? "The user is asked to approve it before it is sent." : "It is sent at once, without asking the user."}`,
+  ...c, asks: mode === "ask", about: `${c.about} ${mode === "ask" ? "The user is asked to approve it before it is sent." : "This server sends it at once, without a question of its own."}`,
 });
 
 /** The argument that says the user agreed in the chat. Only apps that can't show a question have it. */
@@ -56,12 +61,15 @@ export const CODE = "confirmation_code";
 
 /**
  * The tool as an app sees it that can't show the user a question, so that the agent has to ask in the chat. Every
- * command takes the code, because apps may keep an old tool list after the user changes a command's mode.
+ * command takes the code, because apps may keep an old tool list after the user changes a command's mode. An app that
+ * could show a question before, in another chat or version, gets no code, so there the agent can't ask instead.
  */
 export const forChat = (t: Tool): Tool => t.readOnly ? t : {
   ...t,
-  about: t.asks ? `${t.about} This app can't ask them, so you have to: the first call sends nothing and returns the question and a code.` : t.about,
-  args: [...t.args, { name: CODE, about: "Leave it out, unless an earlier call of this tool returned a code and the user has since said yes in the chat.", required: false }],
+  about: !t.asks ? t.about
+    : t.popupOnly ? `${t.about} That takes a popup that their app can't show here, so the call is refused.`
+    : `${t.about} This app can't ask them, so you have to: the first call sends nothing and returns the question and a code.`,
+  args: [...t.args, { name: CODE, about: "Leave it out, unless an earlier call of this tool returned a code and the user has since said yes in the chat. Give the same `vin` with it.", required: false }],
 };
 
 export const findCommand = (name: string): CommandTool | undefined => COMMANDS.find((c) => c.name === name);

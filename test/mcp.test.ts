@@ -1,15 +1,18 @@
 /** The version of MCP without a handshake, where a tool can ask the user something, and what older versions get instead. */
 import { beforeEach, expect, it } from "vitest";
 import { type Agent, type Answer, handleMcp } from "../src/mcp";
-import { COMMANDS, inMode, READ_TOOLS } from "../src/tools";
+import { COMMANDS, inMode, type Mode, READ_TOOLS } from "../src/tools";
 
 const P = "io.modelcontextprotocol/";
 const VERSION = "2026-07-28";
 let calls: unknown[][];
 let connected: boolean;
+let popupOnly: boolean;
+let mode: Mode;
 
 const agent: Agent = {
-  tools: async () => (connected ? [...READ_TOOLS, inMode(COMMANDS[0]!, "ask")] : null),
+  tools: async () => (connected ? [...READ_TOOLS, { ...inMode(COMMANDS[0]!, mode), popupOnly }] : null),
+  canAsk: async () => void calls.push(["canAsk"]),
   call: async (name, args, canAsk) => {
     calls.push(["call", name, args, canAsk]);
     return canAsk ? { id: "id-1", question: "Lock the doors?" } : { text: "can't ask", isError: true };
@@ -23,6 +26,8 @@ const agent: Agent = {
 beforeEach(() => {
   calls = [];
   connected = true;
+  popupOnly = false;
+  mode = "ask";
 });
 
 interface Options {
@@ -53,6 +58,18 @@ it("a client learns the versions, and lists the tools", async () => {
   expect(list.tools).toHaveLength(5);
 });
 
+it("nobody is told to ask when no command is set to ask", async () => {
+  mode = "allow";
+  for (const [capabilities, popup] of [[{ elicitation: {} }, true], [{}, true], [{}, false]] as const) {
+    popupOnly = popup;
+    const { instructions } = (await send("server/discover", {}, { capabilities })).body.result;
+    expect(instructions).toContain("Use a command only when the user asked for it. If they say no");
+    expect(instructions).not.toMatch(/approve|in the chat|popup/);
+    const { tools } = (await send("tools/list", {}, { capabilities })).body.result;
+    expect(tools.at(-1)).toMatchObject({ name: "lock_vehicle", description: expect.stringContaining("sends it at once"), annotations: { readOnlyHint: false, destructiveHint: true } });
+  }
+});
+
 it("only an app that can't show a question gets the code, and is told that the agent has to ask", async () => {
   const seen = async (capabilities: object) => {
     const { instructions } = (await send("server/discover", {}, { capabilities })).body.result;
@@ -60,6 +77,9 @@ it("only an app that can't show a question gets the code, and is told that the a
     return { instructions, tools, lock: tools.find((t) => t.name === "lock_vehicle") };
   };
   const native = await seen({ elicitation: {} });
+  // Saying so is enough to be remembered, before any command.
+  expect(calls).toEqual([["canAsk"], ["canAsk"]]);
+  calls = [];
   expect(JSON.stringify(native)).not.toMatch(/confirmation_code|in the chat/);
   expect((await lock({ arguments: { confirmation_code: "x" } })).body.result).toMatchObject({ isError: true, content: [{ text: "This tool does not take one of those arguments." }] });
   expect(calls).toEqual([]);
@@ -71,6 +91,12 @@ it("only an app that can't show a question gets the code, and is told that the a
   expect(chat.lock.inputSchema.required).toEqual([]);
   await lock({ arguments: { confirmation_code: "x" } }, { capabilities: {} });
   expect(calls).toEqual([["call", "lock_vehicle", { confirmation_code: "x" }, false]]);
+
+  popupOnly = true;
+  const before = await seen({});
+  expect(before.instructions).toMatch(/in a popup that their app can't show here, so those are refused/);
+  expect(before.lock.description).toContain("so the call is refused");
+  expect(before.instructions + before.lock.description).not.toMatch(/returns a|a code|website/);
 });
 
 it("a question goes to the app, and only the app's answer comes back", async () => {
@@ -143,7 +169,7 @@ it("malformed and unsupported requests get the errors that clients go by", async
   for (const gone of ["initialize", "ping", "nope"]) expect(await code(send(gone))).toEqual([404, -32601]);
   const newer = await send("tools/list", {}, { headers: { "MCP-Protocol-Version": "2099-01-01" }, meta: { [`${P}protocolVersion`]: "2099-01-01", [`${P}clientCapabilities`]: {} } });
   expect([newer.status, newer.body.error]).toMatchObject([400, { code: -32022, data: { supported: [VERSION, "2025-11-25", "2025-06-18", "2025-03-26"], requested: "2099-01-01" } }]);
-  expect(calls).toEqual([]);
+  expect(calls.filter(([what]) => what !== "canAsk")).toEqual([]);
   connected = false;
   await expect(send("server/discover")).rejects.toThrow();
 });

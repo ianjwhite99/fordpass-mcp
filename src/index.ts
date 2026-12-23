@@ -16,6 +16,7 @@ const agentHandler = {
     const user = userStub(env, userId);
     const response = user && (await handleMcp(request, {
       tools: () => user.agentTools(agentId),
+      canAsk: () => user.agentCanAsk(agentId),
       call: (name, args, canAsk) => user.agentCall(agentId, name, args, canAsk),
       answer: (name, args, id, answer) => user.agentAnswer(agentId, name, args, id, answer),
     }));

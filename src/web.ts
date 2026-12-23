@@ -157,27 +157,29 @@ ${csrf}${hidden("next", next)}
 <li>
 <h2>Sign in there and copy the link</h2>
 <ol>
-<li>In Ford's tab, press <span class="keys"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd></span>. On a Mac, press <span class="keys"><kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>J</kbd></span>. A panel called Console opens.</li>
+<li>In Ford's tab, press <span class="keys"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd></span>. On a Mac, press <span class="keys"><kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>J</kbd></span>. A panel opens.</li>
+<li>At the top of the panel, choose <strong>Network</strong>. If you don't see it, it's under <strong>»</strong>. Keep the panel open.</li>
 <li>Now sign in. Afterwards the page keeps loading and seems stuck. That's expected.</li>
-<li>In the Console, find the red line that starts with “Failed to launch” and has <code>${scheme}://userauthorized</code> in it. Select the whole line and copy it.</li>
+<li>Near the end of the list, find the line with a name that starts with <span class="keys"><code>?state=</code></span> or <span class="keys"><code>?code=</code></span>. It may be red and say “(canceled)”. That's expected too.</li>
+<li>Right-click that line, then choose <strong>Copy</strong> and <strong>Copy URL</strong>.</li>
 </ol>
 <p>Paste it only here. Don't send it to anyone, or to an AI agent.</p>
 <details>
-<summary>No red line? Find the link another way</summary>
-<ol>
-<li>In the same panel, choose <strong>Network</strong> at the top. In other browsers, <kbd>F12</kbd> usually opens the panel.</li>
-<li>Look at the end of the list for a line that starts with <code>${scheme}://userauthorized</code>. If the list is empty, keep the panel open and do step 1 again in that tab: right-click the button, copy the link, and open it there.</li>
-<li>Right-click that line and copy its URL.</li>
-</ol>
+<summary>Can't find that line?</summary>
+<ul>
+<li>The list only shows what happens while the panel is open. If it's empty, keep the panel open and do step 1 again in that tab: right-click the button, copy the link, and open it there.</li>
+<li>If the list is long, type <code>userauthorized</code> into the <strong>Filter</strong> box above it.</li>
+<li>Some browsers show the link in the panel's <strong>Console</strong> instead, in a red line with <code>${scheme}://userauthorized</code> in it. You can copy and paste that whole line.</li>
+</ul>
 </details>
 </li>
 <li>
 <h2>Paste it here</h2>
 <form method="post" action="/ford/finish">
 ${csrf}${hidden("next", next)}
-<label for="link">The line you copied</label>
-<textarea id="link" name="link" autocomplete="off" spellcheck="false" aria-describedby="link-help" placeholder="Failed to launch '${scheme}://userauthorized/?…" required></textarea>
-<p id="link-help" class="quiet small">Paste all of it. We find the link in it.</p>
+<label for="link">The link you copied</label>
+<textarea id="link" name="link" autocomplete="off" spellcheck="false" aria-describedby="link-help" placeholder="${scheme}://userauthorized/?…" required></textarea>
+<p id="link-help" class="quiet small">It starts with <code>${scheme}://userauthorized</code>. Paste all of it.</p>
 <button>Sign in</button>
 </form>
 </li>

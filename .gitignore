@@ -3,6 +3,8 @@
 /build/
 /fordpass-mcp
 __pycache__/
+node_modules/
+.wrangler/
 
 # Never commit sign-in data or local settings
 tokens.json*
@@ -13,3 +15,5 @@ config.json
 *.pem
 *.key
 .env*
+.dev.vars*
+secrets.env

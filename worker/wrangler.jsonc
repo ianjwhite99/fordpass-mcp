@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fordpass-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Needed to look up agents that identify themselves with a URL.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  // The account comes from CLOUDFLARE_ACCOUNT_ID or your login, never from this file.
+  "routes": [{ "pattern": "fordpass.dorne.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "PUBLIC_ORIGIN": "https://fordpass.dorne.dev" },
+  "secrets": { "required": ["TOKEN_KEY", "ADMIN_KEY"] },
+  // No id: the first deploy creates the namespace.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER", "class_name": "User" },
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
+  },
+  // The free plan has only SQLite Durable Objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User", "Registry"] }],
+  // Errors only. Invocation logs would record addresses and headers.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

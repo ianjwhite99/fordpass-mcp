@@ -7,6 +7,8 @@ export interface Tool {
   /** The arguments it takes, all of them text. Any other is refused, so a misspelt one is never ignored. */
   args: { name: string; about: string; required: boolean }[];
   readOnly: boolean;
+  /** Whether a mistake could do real harm. Apps are told, and can go by it to ask the user first. Nothing makes them. */
+  sensitive?: boolean;
   /** Whether the user has to say yes each time. */
   asks?: boolean;
   /** Whether that yes counts only in the popup of the agent's app, because the app has said that it can show one. */
@@ -20,7 +22,7 @@ export interface CommandTool extends Tool {
 }
 
 /**
- * What this server does with a command: send it, ask the user first, or refuse it. Every account starts with "allow",
+ * What this server does with a command: send it, ask the user first, or refuse it. A new account starts with "allow",
  * because the agent's app has its own permission setting for each tool, and a second question would overrule it.
  */
 export const MODES = ["allow", "ask", "off"] as const;
@@ -28,14 +30,14 @@ export type Mode = (typeof MODES)[number];
 
 const VIN = { name: "vin", about: "The vehicle's VIN. Leave it out if the account has only one vehicle.", required: false };
 
-const command = (name: Command, title: string, about: string): CommandTool => ({
-  name, title, about, args: [VIN], readOnly: false,
+const command = (name: Command, title: string, about: string, sensitive = false): CommandTool => ({
+  name, title, about, args: [VIN], readOnly: false, sensitive,
 });
 
 export const COMMANDS: readonly CommandTool[] = [
   command("lock_vehicle", "Lock the doors", "Locks the doors."),
-  command("unlock_vehicle", "Unlock the doors", "Unlocks the doors. Anyone nearby can then get in."),
-  command("remote_start", "Start the engine or climate", "Starts the engine or climate remotely. Never use it for a vehicle in a closed garage."),
+  command("unlock_vehicle", "Unlock the doors", "Unlocks the doors. Anyone nearby can then get in.", true),
+  command("remote_start", "Start the engine or climate", "Starts the engine or climate remotely. Never use it for a vehicle in a closed garage.", true),
   command("cancel_remote_start", "Stop a remote start", "Stops a remote start."),
   command("horn_and_lights", "Sound the horn and flash the lights", "Sounds the horn and flashes the lights for about 3 seconds."),
   command("refresh_vehicle", "Wake the vehicle for fresh data", "Wakes the vehicle so it reports fresh data. It drains the 12 V battery a little and is limited to 24 a day."),
@@ -90,6 +92,6 @@ export function toolJson(t: Tool): object {
     name: t.name,
     description: t.about,
     inputSchema: { type: "object", properties, required: t.args.filter((a) => a.required).map((a) => a.name), additionalProperties: false },
-    annotations: { readOnlyHint: t.readOnly, destructiveHint: !t.readOnly, openWorldHint: true },
+    annotations: { readOnlyHint: t.readOnly, destructiveHint: t.sensitive === true, openWorldHint: true },
   };
 }

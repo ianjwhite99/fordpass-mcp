@@ -5,7 +5,6 @@ import { FetchNet } from "../src/ford/net";
 import { html } from "../src/html";
 import { Limiter, networkOf } from "../src/limits";
 import type { Answer, Reply } from "../src/mcp";
-import { toolJson } from "../src/tools";
 import { User } from "../src/user";
 import { FakeNet } from "./fake-net";
 import { fakeState } from "./fake-workers";
@@ -343,27 +342,26 @@ it("a new account sends every command without a question, with nothing set up", 
   expect(await modesOf(fresh, signedIn.secret)).toEqual(["allow"]);
   const tools = (await fresh.agentTools(id))!.filter((t) => !t.readOnly);
   expect(tools).toHaveLength(9);
-  for (const t of tools) {
-    expect(t.asks).toBe(false);
-    // What makes an app ask by its own setting.
-    expect(toolJson(t)).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true } });
-  }
+  expect(tools.filter((t) => t.asks)).toEqual([]);
   await locksUnasked(fresh, id);
 });
 
-it.each([
-  ["never chosen", "[]"],
-  ["ticked before there were modes", JSON.stringify(["lock_vehicle"])],
-  ["ask", JSON.stringify({ lock_vehicle: "ask", unlock_vehicle: "off" })],
-  ["off", JSON.stringify({ lock_vehicle: "off" })],
-])("an account from before is set to allow once, and later choices survive restarts: %s", async (_, saved) => {
+it.each<[string, object, string[]]>([
+  ["never chosen", [], []],
+  ["ticked before there were modes", ["lock_vehicle", "gone"], ["lock_vehicle"]],
+  ["ask", { lock_vehicle: "ask", unlock_vehicle: "off", remote_start: "allow" }, ["lock_vehicle", "remote_start"]],
+  ["off", { lock_vehicle: "off" }, []],
+  ["unknown", { lock_vehicle: "always", unlock_vehicle: "ask" }, ["unlock_vehicle"]],
+])("in an account from before, ask becomes allow once, off stays off, and later choices survive restarts: %s", async (_, saved, allowed) => {
   // As the version before left it.
   state.storage.sql.exec("ALTER TABLE account DROP COLUMN allowed_once");
-  state.storage.sql.exec("UPDATE account SET commands = ?", saved);
+  state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(saved));
   const migrated = restart();
-  expect(await modesOf(migrated, session)).toEqual(["allow"]);
+  expect(Object.entries((await migrated.account(session)).commands).filter(([, mode]) => mode !== "off")).toEqual(allowed.map((name) => [name, "allow"]));
   expect(await migrated.account(session)).toMatchObject({ ford: "connected", agents: [{ id: agent }] });
-  await locksUnasked(migrated, agent);
+  const locks = allowed.includes("lock_vehicle");
+  if (locks) await locksUnasked(migrated, agent);
+  else expect(await migrated.agentCall(agent, "lock_vehicle", {}, true)).toMatchObject({ isError: true, text: expect.stringMatching(/turned off/) });
 
   await migrated.setCommands(session, { lock_vehicle: "ask", horn_and_lights: "allow", unlock_vehicle: "off" });
   for (let i = 0; i < 2; i++) {
@@ -372,7 +370,24 @@ it.each([
     expect(await again.agentCall(agent, "lock_vehicle", {}, true)).toHaveProperty("question");
     expect(await again.agentCall(agent, "unlock_vehicle", {}, true)).toMatchObject({ isError: true, text: expect.stringMatching(/turned off/) });
   }
-  expect(net.count("/commands")).toBe(2);
+  expect(net.count("/commands")).toBe(locks ? 2 : 0);
+});
+
+it("an account that pull request #10 already set to allow keeps the ask and off chosen since then", async () => {
+  // What #10 did to an account from before, with its column and its value written out: they are in live accounts.
+  state.storage.sql.exec("ALTER TABLE account DROP COLUMN allowed_once");
+  state.storage.sql.exec("ALTER TABLE account ADD COLUMN allowed_once INTEGER NOT NULL DEFAULT 1");
+  const all = Object.fromEntries(Object.keys((await user.account(session)).commands).map((name) => [name, "allow"]));
+  // Then the user chose these on its settings page, which saves every command.
+  const chosen = { ...all, lock_vehicle: "ask", unlock_vehicle: "off" };
+  state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(chosen));
+  for (let i = 0; i < 2; i++) {
+    const updated = restart();
+    expect((await updated.account(session)).commands).toEqual(chosen);
+    expect(await updated.agentCall(agent, "lock_vehicle", {}, true)).toHaveProperty("question");
+    expect(await updated.agentCall(agent, "unlock_vehicle", {}, true)).toMatchObject({ isError: true, text: expect.stringMatching(/turned off/) });
+  }
+  expect(net.count("/commands")).toBe(0);
 });
 
 it("a new account's choices survive a restart, and a disconnected agent is refused though commands are allowed", async () => {

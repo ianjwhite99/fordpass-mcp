@@ -29,7 +29,7 @@ FordPass accounts from North America, Europe, Australia, New Zealand and South A
 
 ## Get started
 
-1. **Choose a server.** Use the one at `https://fordpass.ianwhite.workers.dev` if you [trust whoever runs it](#security), or [host your own](docs/deploy.md) and use its address instead.
+1. **Choose a server.** Use the one at `https://fordpass.ianwhite.workers.dev`, or [host your own](docs/deploy.md) and use its address instead.
 2. **Add it to your agent.** The address is `https://fordpass.ianwhite.workers.dev/mcp`. For Claude Code:
 
    ```sh

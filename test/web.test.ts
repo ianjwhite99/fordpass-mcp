@@ -685,7 +685,7 @@ it("each person and each agent reaches only one account", async () => {
   const id = asked.result.requestState;
   expect(asked.result.inputRequests.approval.params.message).toContain("NFA00001");
   expect(await tool(b.access_token, "command_status", { request_id: id })).toMatch(/no such request/);
-  const yes = { requestState: id, inputResponses: { approval: { action: "accept", content: { answer: "Yes" } } } };
+  const yes = { requestState: id, inputResponses: { approval: { action: "accept", content: {} } } };
   expect((await ask(b.access_token, "lock_vehicle", yes)).result.content[0].text).toMatch(/doesn't belong/);
   expect((await bob.get("/")).text).not.toContain(id);
   expect(await tool(a.access_token, "command_status", { request_id: id })).toMatch(/waiting for the user/);

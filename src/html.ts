@@ -34,11 +34,16 @@ export interface PageOptions {
 }
 
 /** A pickup in outline. Our own drawing: Ford's logo and pictures are Ford's. */
-const TRUCK = html`<svg class="truck" viewBox="0 0 480 160" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-<path d="M66 122H30q-8 0-8-8V80q0-6 6-6h150l12-42q3-8 12-8h84q9 0 15 7l37 41 88 9q26 3 30 24l3 17q0 7-8 7h-29M134 122h224"/>
-<path d="M204 38h42v36h-52zM258 38h26q6 0 10 5l27 31h-63zM252 38v82M178 74h160M212 86h12M264 86h12M22 90h12v14H22M452 98h-16l-8-12"/>
-<circle cx="100" cy="124" r="25"/><circle cx="100" cy="124" r="11"/><circle cx="392" cy="124" r="25"/><circle cx="392" cy="124" r="11"/>
-<path d="M2 149h476" opacity=".45"/>
+const TRUCK = html`<svg class="truck" viewBox="0 0 480 170" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M17 111V64q0-5 5-5H157L167 25q3-9 13-10 50-5 100 0 9 1 16 7L349 60q66-1 98 5 12 2 14 9h3q4 0 5 5l2 29M56 128H66M145 133H358M66 128C68 107 76 95 92 95H120C136 95 145 108 146 133M357 133C358 108 367 95 383 95H411C427 95 436 108 437 133"/>
+<path d="M175 59 182 31q1-6 8-6 24-2 48-2V59ZM250 23q14 0 26 2 7 1 12 5l39 34q2 3-2 3H308q-5 0-8-4t-8-4H250Z"/>
+<path fill="var(--navy)" d="M311 49h14q6 0 6 6v6q0 5-5 5H315q-5 0-5-5V50q0-1 1-1ZM166 139H350l-5 6H171Z"/>
+<path d="M17 69h7q4 0 4 4v22q0 4-4 4H17M56 111H10q-4 0-4 4v9q0 4 4 4H56ZM437 133l34-3q6-1 6-6V112q0-4-4-4H443M461 75H441q-6 0-6 6v13q0 6 6 6H463"/>
+<g stroke-width="1.4"><path d="M160 59V133M167 59V125q0 5 5 5H237q5 0 5-5V23M247 23V125q0 5 5 5H331q5 0 5-5L339 66"/>
+<path d="M28 83H160M167 83H337M341 83 435 85M61 128C63 103 74 90 91 90H121C138 90 150 104 151 133M352 133C353 104 365 90 382 90H412C429 90 441 104 442 133M173 120H330M22 64H156M349 65q58-1 94 6M461 74l3 34M463 83h6M463 91h7M464 99h7"/>
+<path d="M181 72h17v5H181ZM254 72h17v5H254ZM461 82H446q-4 0-4 4v3q0 4 4 4H462M453 115h13v7H452ZM14 119H48"/></g>
+<g id="w"><circle cx="106" cy="134" r="32"/><circle cx="106" cy="134" r="22"/><g transform="translate(106 134)" stroke-width="1.4"><circle r="5"/><path d="M-2 -5L-4 -20M2 -5L4 -20M3 -4L15 -13M5 -1L19 -7M5 1L19 7M3 4L15 13M2 5L4 20M-2 5L-4 20M-3 4L-15 13M-5 1L-19 7M-5 -1L-19 -7M-3 -4L-15 -13"/></g></g><use href="#w" x="291"/>
+<path d="M2 167H478" opacity=".45"/>
 </svg>`;
 
 export function page(title: string, body: Html, options: PageOptions = {}): Response {
@@ -121,7 +126,7 @@ header a { color: inherit; text-decoration: none; }
 .hero > div { min-width: 0; overflow-wrap: anywhere; }
 .hero p { margin: 0; color: var(--soft-navy); max-width: 54ch; }
 .hero a { color: inherit; }
-.truck { display: none; flex: 0 1 24rem; min-width: 0; color: #8db4ff; }
+.truck { display: none; flex: 0 1 26rem; min-width: 0; color: #8db4ff; }
 .sheet { background: var(--paper); border-radius: 1.75rem 1.75rem 0 0; margin-top: -1.75rem; padding: 1.75rem var(--edge) 1rem; }
 footer p { margin: 0 0 .5rem; }
 footer { margin-top: auto; padding: 1.5rem var(--edge); color: var(--quiet); font-size: .8125rem; }

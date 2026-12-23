@@ -56,7 +56,7 @@ Only a browser that is signed in, or an agent that is connected, and only togeth
 
 So the stored data and `TOKEN_KEY` together don't open the tokens. If every browser is signed out and every agent disconnected, nobody can open them any more, and the user signs in with Ford again.
 
-**What this can't do.** The server has to use a token in the clear while it talks to Ford for you, so for that moment it is in the server's memory. Whoever runs the server could deploy changed code that catches it, or the browser's or agent's secret. The code at `/source` comes from the same build as the server, but a page can't prove that. Only running your own copy removes this trust.
+**What this can't do.** The server has to use a token in the clear while it talks to Ford for you, so for that moment it is in the server's memory. Whoever runs the server could deploy changed code that catches it, or the browser's or agent's secret. The code at `/source` comes from the same build as the server, but a page can't prove that. If you want to rule that out, run your own copy.
 
 What else is stored, such as VINs and the last commands, is not protected this way.
 

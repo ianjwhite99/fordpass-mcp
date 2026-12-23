@@ -105,7 +105,7 @@ async function get(request: Request, url: URL, env: Env): Promise<Response> {
   if (path !== "/" && path !== "/ford" && path !== "/authorize") return messagePage("Page not found", "There is nothing at this address.", 404);
   const v = await visitor(request, env);
   if (path === "/ford") return signInPage(request, env, safeNext(url.searchParams.get("next") ?? ""));
-  if (!v) return signInPage(request, env, safeNext(path + url.search));
+  if (!v) return signInPage(request, env, safeNext(path + url.search), { guide: path === "/" });
   if (path === "/authorize") return consentPage(request, url, env, v);
   return homePage(env, v, url.searchParams.has("saved") ? html`<p class="message done" role="status">Your permissions are saved.</p>` : null);
 }
@@ -116,13 +116,66 @@ interface SignInOptions {
   headers?: Headers;
   /** The sign-in to show. Without it, the one in the browser's cookie or else a new one. */
   started?: Started | null;
+  /** Whether to show first how to connect an agent. Not when an agent sent the user here, or after a mistake in the form. */
+  guide?: boolean;
 }
+
+/** How to add this server to an agent. The names of the buttons are those in Claude's own help pages. */
+const addToAgent = (env: Env): Html => html`<details open>
+<summary>Claude app or website</summary>
+<ol>
+<li>Open <a href="https://claude.ai/customize/connectors" target="_blank" rel="noreferrer noopener">Claude's connectors page</a>.</li>
+<li>Select <strong>Add</strong>, then <strong>Add custom connector</strong>.</li>
+<li>Paste the address, select <strong>Continue</strong>, then <strong>Add</strong>.</li>
+<li>Select <strong>Connect</strong>. This site opens.</li>
+</ol>
+<p class="quiet small">On a Team or Enterprise plan, an owner has to add it first. Then you only select Connect.</p>
+</details>
+<details>
+<summary>Claude Code</summary>
+<p>Run these two commands in a terminal. The second one opens this site.</p>
+<code class="secret">claude mcp add --transport http --scope user fordpass ${env.PUBLIC_ORIGIN}/mcp</code>
+<code class="secret">claude mcp login fordpass</code>
+</details>
+<details>
+<summary>Another agent</summary>
+<p>Add the address as a remote MCP server (HTTP) that signs in with OAuth.</p>
+</details>`;
+
+const connectGuide = (env: Env): Html => html`<h2>Connect your agent</h2>
+<p>Do this on a computer, with Chrome or Edge. Already connected? <a href="#sign-in">Sign in below</a> to change your settings.</p>
+<ol class="steps">
+<li>
+<h3>Copy this address</h3>
+<code class="secret">${env.PUBLIC_ORIGIN}/mcp</code>
+</li>
+<li>
+<h3>Add it to your agent</h3>
+<p>Open the one you use.</p>
+${addToAgent(env)}
+</li>
+<li>
+<h3>Sign in and select Connect</h3>
+<p>Your agent opens this site. Sign in with Ford by following the steps on the page. Then check what the agent will be able to do, and select <strong>Connect</strong>.</p>
+</li>
+<li>
+<h3>Turn off what you don't want</h3>
+<p>Every command is allowed at first, unlocking and starting included. Open this site again, find <strong>Permissions</strong>, choose <strong>Off</strong> for a command and select <strong>Save permissions</strong>.</p>
+<p class="quiet">To do this before an agent connects, <a href="#sign-in">sign in below</a> first.</p>
+</li>
+<li>
+<h3>Try it</h3>
+<p>Ask your agent “Is my Ford locked?”</p>
+</li>
+</ol>
+<h2 id="sign-in">Sign in here</h2>
+<p>For changing your settings, or for signing in before you add an agent.</p>`;
 
 /**
  * The only way in: the user signs in on Ford's site and pastes the link it ends at. The page works the same
  * whether they are new, back, or signed in already and connecting Ford again.
  */
-async function signInPage(request: Request, env: Env, next: string, { problem, status = 200, headers = new Headers(), started }: SignInOptions = {}): Promise<Response> {
+async function signInPage(request: Request, env: Env, next: string, { problem, status = 200, headers = new Headers(), started, guide = false }: SignInOptions = {}): Promise<Response> {
   // Opening the page again, or in a second tab, must not break the sign-in that is already under way. An older
   // one is replaced, because it could run out while the user is on Ford's site.
   const s = started ?? (await readSignIn(env, cookie(request, PENDING_COOKIE), PENDING_MAX_AGE_S / 2)) ?? (await startSignIn(env, REGIONS[0]!.key))!;
@@ -130,9 +183,10 @@ async function signInPage(request: Request, env: Env, next: string, { problem, s
   const csrf = hidden("csrf", await csrfOf(s.sealed));
   const { scheme, label } = findRegion(s.region)!;
   const lede = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
-    : "Let your AI agent check your Ford and send it commands, such as locking the doors or starting the climate. Sign in with your FordPass account.";
+    : "Let your AI agent check your Ford and send it commands, such as locking the doors or starting the climate.";
   return page("Sign in with Ford", html`
 ${error(problem ?? null)}
+${guide && connectGuide(env)}
 <div class="columns sign-in">
 <section>
 <h2>Before you start</h2>
@@ -140,9 +194,7 @@ ${error(problem ?? null)}
 <dt>Use a computer, with Chrome or Edge</dt>
 <dd class="quiet">A phone can't show the link you need to copy.</dd>
 <dt>Your password stays with Ford</dt>
-<dd class="quiet">You type it only on Ford's site. This site keeps the token Ford gives it, encrypted with a key that only your browser and your agents hold.</dd>
-<dt>You still have to trust whoever runs this site</dt>
-<dd class="quiet">They can't open the saved token, but they could change this site to catch it while it is in use. You can <a href="/source">read the code</a>, or run your own copy.</dd>
+<dd class="quiet">You type it only on Ford's site. This site saves the token Ford gives it, encrypted with a key that only your browser and your agents hold. It decrypts the token only when you or an agent use it. <a href="/source/docs/how-it-works.md">How it works</a></dd>
 <dt>Ford could lock your account</dt>
 <dd class="quiet">This uses Ford's private app service. If Ford blocks it or locks your account, the FordPass app stops working for you too. A second FordPass account that shares the vehicle is safer.</dd>
 <dt>Your agent's app decides when to ask you</dt>
@@ -150,8 +202,8 @@ ${error(problem ?? null)}
 </dl>
 </section>
 <div>
-<h2>How to get your vehicle's token</h2>
-<p class="quiet">After you sign in, Ford sends your browser a link with a one-time code. Paste that link here, and this site trades it for the token that lets your agent reach your vehicle.</p>
+<h2>How to sign in</h2>
+<p class="quiet">You sign in on Ford's site, copy the link it ends at, and paste it here. The link holds a one-time code that lets this site reach your vehicle.</p>
 <ol class="steps">
 <li>
 <h3>Open Ford's sign-in page</h3>
@@ -226,8 +278,10 @@ ${fordSummary(a, v)}
 </section>
 <section>
 <h2>Agents</h2>
-<p>To connect one, give it this address:</p>
+<p>To connect one, copy this address and follow the steps for your agent:</p>
 <code class="secret">${env.PUBLIC_ORIGIN}/mcp</code>
+${addToAgent(env)}
+<p class="quiet">This browser is signed in already, so on the page that opens you only select <strong>Connect</strong>.</p>
 ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 <li><div>${g.name}<br><span class="quiet small">${g.host}, connected ${ago(g.connectedAt)}, ${g.usedAt ? `used ${ago(g.usedAt)}` : "not used yet"}</span></div>
 <form method="post" action="/agents/remove">${hidden("csrf", v.csrf)}${hidden("id", g.id)}<button class="danger">Disconnect</button></form></li>`)}</ul>`}

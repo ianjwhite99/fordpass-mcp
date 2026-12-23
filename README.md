@@ -29,27 +29,59 @@ FordPass accounts from North America, Europe, Australia, New Zealand and South A
 
 ## Get started
 
-1. **Choose a server.** Use the one at `https://fordpass.ianwhite.workers.dev`, or [host your own](docs/deploy.md) and use its address instead.
-2. **Add it to your agent.** The address is `https://fordpass.ianwhite.workers.dev/mcp`. For Claude Code:
+Use a computer with Chrome or Edge, because a phone can't show the link you need when you sign in. These steps use the server at `fordpass.ianwhite.workers.dev`. You can also [host your own](docs/deploy.md) and use its address instead.
 
-   ```sh
-   claude mcp add --transport http fordpass https://fordpass.ianwhite.workers.dev/mcp
-   ```
+### 1. Copy the address
 
-3. **Sign in with Ford.** Your agent opens a page that takes you through it. [The steps are below](#sign-in-with-ford).
-4. **Approve the agent** on the page that follows.
+```
+https://fordpass.ianwhite.workers.dev/mcp
+```
 
-## Sign in with Ford
+### 2. Add it to your agent
 
-Ford has no public sign-in for this, so the first time takes a few steps. Use a computer with Chrome or Edge, because a phone can't show the link you need.
+**Claude app or website**
 
-1. On the server's page, select **Open Ford's sign-in page**. Don't sign in yet.
-2. In Ford's tab, open the developer tools with Ctrl+Shift+J, or Cmd+Option+J on a Mac, and choose **Network**.
+1. Open [Claude's connectors page](https://claude.ai/customize/connectors).
+2. Select **Add**, then **Add custom connector**.
+3. Paste the address, select **Continue**, then **Add**.
+4. Select **Connect**. The server's site opens.
+
+On a Team or Enterprise plan, an owner has to add it first. Then you only select **Connect**.
+
+**Claude Code**
+
+Run these two commands in a terminal. The second one opens the server's site.
+
+```sh
+claude mcp add --transport http --scope user fordpass https://fordpass.ianwhite.workers.dev/mcp
+claude mcp login fordpass
+```
+
+**Another agent**
+
+Add the address as a remote MCP server (HTTP) that signs in with OAuth.
+
+### 3. Sign in with Ford
+
+Ford has no public sign-in for this, so it takes a few steps. The site shows them too.
+
+1. Select **Open Ford's sign-in page**. Don't sign in yet.
+2. In Ford's tab, press Ctrl+Shift+J, or Cmd+Option+J on a Mac. In the panel that opens, choose **Network**.
 3. Sign in. The page seems stuck afterwards, which is expected.
 4. Near the end of the list, find the line with a name that starts with `?state=` or `?code=`. Right-click it and choose **Copy > Copy URL**.
-5. Paste the link on the server's page and select **Sign in**.
+5. Paste the link on the server's site and select **Sign in**.
 
 The link holds a one-time code, which the server trades for a token from Ford. Never paste it anywhere else or give it to an agent. Your password is only ever typed on Ford's site.
+
+Then check what the agent will be able to do, and select **Connect**.
+
+### 4. Turn off what you don't want
+
+Every command is allowed at first, unlocking and starting included. Open [the server's site](https://fordpass.ianwhite.workers.dev), find **Permissions**, choose **Off** for a command and select **Save permissions**. To do this before an agent connects, sign in on the site first.
+
+### 5. Try it
+
+Ask your agent "Is my Ford locked?"
 
 The browser stays signed in for 30 days. An agent stays connected as long as it is used at least once every 30 days.
 
@@ -69,9 +101,8 @@ For a limit that holds for every agent, open your server's address in a browser 
 
 ## Security
 
-Whoever runs a server could change it so that it takes over the vehicles of everyone who uses it. Sign in only to a server whose owner you trust, or run your own.
-
-- Whoever runs the server can't decrypt the saved Ford tokens. The key is held only by the user's signed-in browsers and connected agents. You still have to trust them to run this code unchanged, because the server uses a token in the clear while it talks to Ford.
+- The saved Ford tokens are encrypted, and whoever runs the server can't decrypt them from what is stored. The key is held only by the user's signed-in browsers and connected agents.
+- The server decrypts a token only when the user or an agent uses it. [How it works](docs/how-it-works.md#who-can-open-fords-tokens) says what that protects and what it doesn't.
 - Ford's tokens are sent only to Ford and its vehicle service.
 - Each user's data is kept apart from every other user's.
 - You can disconnect an agent, disconnect Ford or delete your data at any time.

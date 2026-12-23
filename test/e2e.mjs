@@ -368,7 +368,7 @@ step("the same Ford account in another browser reaches the same stored account",
 step("users are apart from each other", async () => {
   const home = await signIn(bob, await bob.get("/"), "bob");
   assert.match(home.text, /<h1>Settings/);
-  assert.doesNotMatch(home.text, /Claude|Agent in another browser/);
+  assert.doesNotMatch(home.text, /Claude &lt;b&gt;Code|Agent in another browser/);
   assert.equal(home.text.match(/value="allow" checked/g).length, 9);
   await choose(bob, {});
   await b1.connect(async (path) => approve(bob, await bob.get(path)));

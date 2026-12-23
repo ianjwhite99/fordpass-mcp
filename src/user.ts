@@ -367,16 +367,19 @@ export class User extends DurableObject<Env> {
     return found;
   }
 
-  /** The VIN to use: the one named, or the account's only vehicle. */
+  /**
+   * The VIN to use: the one named, or the account's only vehicle. A named one has to be in the garage, because Ford
+   * may answer 401 for someone else's vehicle, which would end this user's session.
+   */
   private async pickVin(named: string, counts: boolean): Promise<string> {
-    if (named) {
-      if (!isVin(named)) throw new FordError("refused", "`vin` must be 17 capital letters and digits");
-      if (counts) this.countRead();
-      return named;
-    }
+    if (named && !isVin(named)) throw new FordError("refused", "`vin` must be 17 capital letters and digits");
     let vins = this.sql.exec<{ vin: string }>("SELECT vin FROM vehicles").toArray().map((v) => v.vin);
     if (vins.length === 0) vins = (await this.readVehicles()).map((v) => v.vin);
     else if (counts) this.countRead();
+    if (named) {
+      if (!vins.includes(named)) throw new FordError("refused", "the account has no vehicle with that `vin`; list_vehicles shows the ones it has");
+      return named;
+    }
     const [only] = vins;
     if (vins.length !== 1 || !only) throw new FordError("refused", `the account has ${vins.length} vehicles, so name one with \`vin\`; list_vehicles shows them`);
     return only;

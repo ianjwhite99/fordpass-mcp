@@ -133,6 +133,56 @@ it("reads, requests and waiting questions are limited", async () => {
   expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(false);
 });
 
+it("a sign-in that Ford keeps refusing is ended, so no later call reaches Ford until the user signs in again", async () => {
+  await user.agentCall(agent, "list_vehicles", {});
+  for (const tool of ["list_vehicles", "vehicle_status"]) {
+    if (tool === "list_vehicles") net.on("/garage", [401, {}]);
+    // The vehicle service refuses the websocket, and again after the refresh.
+    else net.sockets.push(401, 401);
+    expect((await user.agentCall(agent, tool, {}))!.text).toMatch(/just refreshed.*\/ford/);
+    expect(await user.account(session)).toMatchObject({ ford: "ended" });
+    const sent = net.sent.length;
+    const open = vi.mocked(FetchNet.prototype.open).mock.calls.length;
+    for (let i = 0; i < 5; i++) {
+      for (const [name, args] of [["list_vehicles", {}], ["vehicle_status", {}], ["vehicle_status", { vin: VIN }]] as const) {
+        expect((await user.agentCall(agent, name, args))!.text).toMatch(/Ford ended this session.*\/ford/);
+      }
+    }
+    expect(net.sent.length).toBe(sent);
+    expect(vi.mocked(FetchNet.prototype.open).mock.calls.length).toBe(open);
+    net.on("/garage", [207, [{ vin: VIN, profile: {} }]]);
+    later(3601);
+    await signIn();
+    expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(false);
+  }
+});
+
+it("a refused token is not sent again while Ford fails to refresh it", async () => {
+  net.on("/garage", [401, {}]).on("cat-with-refresh-token", [503, {}]);
+  // The answers are looked up in order, and the sign-in's entry matches every token request.
+  net.answers.delete("api/token/v2");
+  for (let i = 0; i < 8; i++) expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(true);
+  expect([net.count("/garage"), net.count("cat-with-refresh-token")]).toEqual([1, 3]);
+  expect(await user.account(session)).toMatchObject({ ford: "connected" });
+});
+
+it("a vehicle that isn't in the user's garage never reaches the vehicle service", async () => {
+  const other = "1FTFW1ED5NFA00002";
+  const open = vi.mocked(FetchNet.prototype.open);
+  for (const tool of ["vehicle_status", "lock_vehicle", "vehicle_status"]) {
+    expect(await user.agentCall(agent, tool, { vin: other })).toMatchObject({ isError: true, text: expect.stringContaining("no vehicle with that `vin`") });
+  }
+  expect(open).not.toHaveBeenCalled();
+  // The garage was read once and remembered.
+  expect(net.count("/garage")).toBe(1);
+  expect(await user.account(session)).toMatchObject({ ford: "connected", requests: [] });
+  // A vehicle added since is known after list_vehicles.
+  net.on("/garage", [207, [{ vin: VIN, profile: {} }, { vin: other, profile: {} }]]);
+  await user.agentCall(agent, "list_vehicles", {});
+  await user.agentCall(agent, "vehicle_status", { vin: other });
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
 it("signing in again keeps the account and the other browsers, and replaces Ford's tokens", async () => {
   net.on("api/token/v2", [200, { access_token: "SECRETnewer", refresh_token: "SECRETrefresh2", expires_in: 31_000_000 }]);
   const other = await signIn();

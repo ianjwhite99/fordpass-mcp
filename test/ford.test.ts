@@ -75,6 +75,14 @@ describe("sign-in", () => {
     expect((await redeem()).fordUserId).toBe(alice);
     net.on("oauth2/v2.0/token", fordLogin("Not supported currently. Use oid claim.", { exp, oid: alice }));
     expect((await redeem()).fordUserId).toBe(alice);
+    // `oid` is the id in the directory, whatever `sub` holds.
+    net.on("oauth2/v2.0/token", fordLogin(fordUserId("bob"), { exp, oid: alice }));
+    expect((await redeem()).fordUserId).toBe(alice);
+    // Any of Ford's login domains, and either form of issuer that Microsoft documents.
+    for (const iss of ["https://login.ford.de/4566605f-43a7-400a-946e-89cc9fdb0bd7/v2.0/", "https://LOGIN.ford.com/tfp/4566605F-43A7-400A-946E-89CC9FDB0BD7/b2c_1a_x/v2.0/"]) {
+      net.on("oauth2/v2.0/token", fordLogin(alice, { exp, iss }));
+      expect((await redeem()).fordUserId).toBe(alice);
+    }
     // Without an ID token, the access token says it.
     const { id_token } = fordLogin(alice, { exp })[1] as { id_token: string };
     net.on("oauth2/v2.0/token", [200, { access_token: id_token }]);
@@ -86,7 +94,14 @@ describe("sign-in", () => {
     const alice = fordUserId("alice");
     const exp = NOW + 3600;
     const shared = ["", "SECRETname", "Not supported currently. Use oid claim.", "00000000-0000-0000-0000-000000000000", "09852200-05fd-41f6-8c21-d36d3497dc64", "4566605f-43a7-400a-946e-89cc9fdb0bd7"];
+    const directory = "4566605f-43a7-400a-946e-89cc9fdb0bd7/v2.0/";
+    const issuers = [
+      `https://evil.example/${directory}`, `https://login.ford.com.evil.example/${directory}`, `https://login.ford.com@evil.example/${directory}`,
+      `https://evil.example/https://login.ford.com/${directory}`, `http://login.ford.com/${directory}`, `https://login.ford.com:8443/${directory}`,
+      `https://login.ford.com/other/?x=/${directory}`, `login.ford.com/${directory}`, 7,
+    ];
     const bad: [number, unknown][] = [
+      ...issuers.map((iss) => fordLogin(alice, { exp, iss })),
       ...shared.map((sub) => fordLogin(sub, { exp })),
       fordLogin(alice, { exp, sub: undefined, email: "SECRET@example.com" }), fordLogin(alice, { exp, sub: 7 }),
       fordLogin(alice, { exp: NOW }), fordLogin(alice, { exp: undefined }), fordLogin(alice, { exp, aud: "other" }), fordLogin(alice, { exp, aud: ["other"] }),
@@ -137,6 +152,48 @@ describe("tokens", () => {
     net.on("refresh-token", [401, {}]);
     for (const kind of ["unavailable", "unavailable", "sign_in", "sign_in"]) expect(await why(auth.session(true))).toMatch(new RegExp(`^${kind}`));
     expect(net.sent).toHaveLength(4);
+  });
+
+  it("are given up after three 403 answers", async () => {
+    net.on("refresh-token", [403, {}]);
+    for (const kind of ["unavailable", "unavailable", "sign_in", "sign_in"]) expect(await why(auth.session(true))).toMatch(new RegExp(`^${kind}`));
+    expect(net.sent).toHaveLength(3);
+    expect(saved).toMatchObject({ ended: true });
+  });
+
+  it.each([
+    ["429", [429, {}]], ["503", [503, {}]], ["an answer without a token", [200, {}]], ["no connection", new NetError("timed out")],
+  ] as [string, [number, unknown] | NetError][])("leave Ford alone for 5 minutes after three failed refreshes: %s", async (_, answer) => {
+    // As stored before failures were counted.
+    const { fordFailures, fordRetryAt, ...old } = tokens({ fordExpiresAt: NOW });
+    saved = old;
+    net.on("refresh-token", answer);
+    for (let i = 0; i < 6; i++) expect(await why(auth.session(i % 2 === 0))).toMatch(/^unavailable/);
+    expect(net.sent).toHaveLength(3);
+    // The pause is in storage, so it outlasts a restart.
+    const store = { load: async () => structuredClone(saved), save: async (t: Tokens) => void (saved = structuredClone(t)) };
+    const restarted = new FordAuth(net, store, new Mutex(), () => now);
+    expect(await why(restarted.session(false))).toMatch(/left alone/);
+    expect(net.sent).toHaveLength(3);
+    // Still failing afterwards: one try, then the next pause.
+    now += 301;
+    for (let i = 0; i < 3; i++) await why(restarted.session(false));
+    expect(net.sent).toHaveLength(4);
+    now += 301;
+    net.on("refresh-token", [200, { access_token: "SECRETford1", expires_in: 1800 }]).on("autonomic", [200, { access_token: "SECRETcar1", expires_in: 1800 }]);
+    expect((await restarted.session(false)).ford).toBe("SECRETford1");
+    expect(saved).toMatchObject({ fordFailures: 0, fordRetryAt: 0, ended: false });
+  });
+
+  it("that replaced the refused ones stay", async () => {
+    const refused = await auth.session(false);
+    saved = tokens({ ford: "SECRETnewer" });
+    expect(await auth.endSession(refused)).toBe(false);
+    expect(saved).toMatchObject({ ended: false });
+    expect(await auth.endSession(await auth.session(false))).toBe(true);
+    expect(await why(auth.session(false))).toMatch(/^sign_in: Ford ended/);
+    saved = null;
+    expect(await auth.endSession(refused)).toBe(false);
   });
 
   it("leave the vehicle service alone for 5 minutes after three failures", async () => {

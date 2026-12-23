@@ -6,7 +6,7 @@
  */
 import { fromBase64, randomText, sameText, sha256 } from "../crypto";
 import { form, type Net, NetError, type NetResponse } from "./net";
-import { CLIENT_ID, DIRECTORY_ID, findRegion, oauthUrl, type Region } from "./regions";
+import { CLIENT_ID, DIRECTORY_ID, findRegion, LOGIN_ORIGINS, oauthUrl, type Region } from "./regions";
 
 /**
  * `sign_in`: nobody is signed in, or Ford ended the session, so the user has to sign in (again).
@@ -50,6 +50,10 @@ export interface Tokens {
   autonomicExpiresAt: number;
   /** Refreshes Ford refused in a row. */
   rejections: number;
+  /** Refreshes that failed in any other way, in a row. Missing in tokens stored before this was counted. */
+  fordFailures?: number;
+  /** After too many failures, Ford is asked for nothing before this time. */
+  fordRetryAt?: number;
   /** Token requests the vehicle service refused in a row, and ones that failed in any other way. */
   autonomicRejections: number;
   autonomicFailures: number;
@@ -77,7 +81,7 @@ const DEFAULT_LIFETIME_S = 300;
 const MAX_LIFETIME_S = 31_536_000;
 /** Ford can lock an account that keeps sending a refresh token it refuses. */
 const MAX_REJECTIONS = 3;
-/** An outage of the vehicle service ends by itself, so failures only cause a pause. */
+/** An outage ends by itself, so failures of Ford or the vehicle service only cause a pause. */
 const MAX_FAILURES = 3;
 const FAILURE_PAUSE_S = 300;
 
@@ -242,16 +246,27 @@ function userIn(body: string, now: number): string {
   const unknown = (why: string) => signIn(`Ford didn't say clearly who signed in (${why}), so nobody was signed in here`);
   if (!claims) throw unknown("no readable token");
   const { iss, aud, exp } = claims;
-  if (typeof iss !== "string" || !iss.toLowerCase().includes(`/${DIRECTORY_ID}/`)) throw unknown("another issuer");
+  if (!isFordIssuer(iss)) throw unknown("another issuer");
   if (aud !== CLIENT_ID && !(Array.isArray(aud) && aud.includes(CLIENT_ID))) throw unknown("another audience");
   if (typeof exp !== "number" || exp <= now) throw unknown("an expired token");
   // Microsoft's sign-in service, which Ford uses, can be set to put a fixed sentence into `sub` and the id into `oid`.
-  for (const claim of [claims["sub"], claims["oid"]]) {
+  // `oid` is always the id in the directory, so it goes first.
+  for (const claim of [claims["oid"], claims["sub"]]) {
     const id = typeof claim === "string" ? claim.toLowerCase() : "";
     // Ids of the app or the directory, or only zeros, would be the same for everyone.
     if (UUID.test(id) && id !== CLIENT_ID && id !== DIRECTORY_ID && /[1-9a-f]/.test(id)) return id;
   }
   throw unknown("no user id");
+}
+
+/**
+ * Whether `iss` is Ford's login service and Ford's directory. Microsoft documents that an issuer holds the login
+ * domain and the directory id, but the rest of the path depends on settings of Ford's that nobody has seen.
+ */
+function isFordIssuer(iss: unknown): boolean {
+  if (typeof iss !== "string" || !URL.canParse(iss)) return false;
+  const { origin, pathname } = new URL(iss);
+  return LOGIN_ORIGINS.has(origin) && pathname.toLowerCase().split("/").includes(DIRECTORY_ID);
 }
 
 /** What a JWT says, or null when it isn't one. */
@@ -296,9 +311,25 @@ export class FordAuth {
       const home = t && findRegion(t.region);
       if (!t || !home) throw signIn("no Ford account is connected");
       if (t.ended) throw signIn(SESSION_ENDED);
-      if (force || this.expiresSoon(t.fordExpiresAt)) await this.renewFord(home, t);
+      // Ford refused this token. If the refresh fails, that is saved with it, so that no later call tries it again.
+      if (force) t.fordExpiresAt = 0;
+      if (this.expiresSoon(t.fordExpiresAt)) await this.renewFord(home, t);
       if (!t.autonomic || this.expiresSoon(t.autonomicExpiresAt)) await this.renewAutonomic(t);
       return { region: home, ford: t.ford, autonomic: t.autonomic };
+    });
+  }
+
+  /**
+   * Ends the session after Ford refused `refused`, which was just refreshed, so nothing sends its tokens again.
+   * False if other tokens took their place meanwhile, by a sign-in or another call's refresh: those stay.
+   */
+  endSession(refused: Session): Promise<boolean> {
+    return this.lock.run(async () => {
+      const t = await this.store.load();
+      if (!t || t.ford !== refused.ford) return false;
+      t.ended = true;
+      await this.store.save(t);
+      return true;
     });
   }
 
@@ -322,30 +353,42 @@ export class FordAuth {
     return {
       region: home.key, ford: g.access, fordRefresh: g.refresh, fordExpiresAt: g.expiresAt,
       autonomic: "", autonomicExpiresAt: 0,
-      rejections: 0, autonomicRejections: 0, autonomicFailures: 0, autonomicRetryAt: 0, ended: false,
+      rejections: 0, fordFailures: 0, fordRetryAt: 0, autonomicRejections: 0, autonomicFailures: 0, autonomicRetryAt: 0, ended: false,
     };
   }
 
   /**
    * Saves the new tokens before returning: Ford replaces the refresh token each time, so losing the
-   * new one would end the session.
+   * new one would end the session. Every failure is counted in storage, like those in `renewAutonomic`.
    */
   private async renewFord(home: Region, t: Tokens): Promise<void> {
-    const r = await this.postCat(home, "cat-with-refresh-token", { refresh_token: t.fordRefresh });
-    if (r.status === 400 || r.status === 401) {
+    if (this.now() < (t.fordRetryAt ?? 0)) {
+      throw unavailable(`Ford failed to refresh the session ${MAX_FAILURES} times in a row, so it is left alone for a few minutes`);
+    }
+    let r: NetResponse;
+    try {
+      r = await this.postCat(home, "cat-with-refresh-token", { refresh_token: t.fordRefresh });
+    } catch (e) {
+      await this.countFordFailure(t);
+      throw e;
+    }
+    if (r.status === 400 || r.status === 401 || r.status === 403) {
       t.rejections += 1;
       t.ended = t.rejections >= MAX_REJECTIONS || isDeadToken(r.body);
       await this.store.save(t);
       throw t.ended ? signIn(SESSION_ENDED) : unavailable(`Ford refused to refresh the session (${failure(r)})`);
     }
     const g = r.status === 200 ? grantFrom(r.body, this.now()) : null;
-    if (!g) throw unavailable(`Ford did not refresh the session (${failure(r)})`);
+    if (!g) {
+      await this.countFordFailure(t);
+      throw unavailable(`Ford did not refresh the session (${failure(r)})`);
+    }
     t.ford = g.access;
     if (g.refresh) t.fordRefresh = g.refresh;
     t.fordExpiresAt = g.expiresAt;
     t.autonomic = "";
     t.autonomicExpiresAt = 0;
-    t.rejections = 0;
+    t.rejections = t.fordFailures = t.fordRetryAt = 0;
     await this.store.save(t);
   }
 
@@ -364,7 +407,7 @@ export class FordAuth {
         subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
       });
     } catch (e) {
-      await this.countFailure(t);
+      await this.countAutonomicFailure(t);
       throw e;
     }
     const g = r.status === 200 ? grantFrom(r.body, this.now()) : null;
@@ -380,12 +423,18 @@ export class FordAuth {
       await this.store.save(t);
       if (t.ended) throw signIn(SESSION_ENDED);
     } else {
-      await this.countFailure(t);
+      await this.countAutonomicFailure(t);
     }
     throw unavailable(`the vehicle service gave no token (HTTP ${r.status})`);
   }
 
-  private countFailure(t: Tokens): Promise<void> {
+  private countFordFailure(t: Tokens): Promise<void> {
+    t.fordFailures = (t.fordFailures ?? 0) + 1;
+    if (t.fordFailures >= MAX_FAILURES) t.fordRetryAt = this.now() + FAILURE_PAUSE_S;
+    return this.store.save(t);
+  }
+
+  private countAutonomicFailure(t: Tokens): Promise<void> {
     t.autonomicFailures += 1;
     if (t.autonomicFailures >= MAX_FAILURES) t.autonomicRetryAt = this.now() + FAILURE_PAUSE_S;
     return this.store.save(t);

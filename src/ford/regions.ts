@@ -52,6 +52,9 @@ export const REGIONS: readonly Region[] = [
   },
 ];
 
+/** Where Ford's login service answers, for all regions. */
+export const LOGIN_ORIGINS: ReadonlySet<string> = new Set(REGIONS.map((r) => new URL(r.loginUrl).origin));
+
 export const findRegion = (key: string): Region | undefined => REGIONS.find((r) => r.key === key);
 
 export const oauthUrl = (r: Region, leaf: "authorize" | "token"): string =>

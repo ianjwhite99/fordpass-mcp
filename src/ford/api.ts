@@ -83,11 +83,12 @@ export class FordApi {
 
   /**
    * Sends one command, once, and waits for the vehicle's answer. The caller has already checked that
-   * the command is allowed and that the user approved it.
+   * the command is allowed and that the user approved it. `stopped` is asked again right before sending, because
+   * renewing the tokens can take long enough for the user to change their mind. It says why not to send, or null.
    */
-  run(vin: string, command: Command): Promise<Outcome> {
+  run(vin: string, command: Command, stopped: () => string | null = () => null): Promise<Outcome> {
     checkVin(vin);
-    return this.authorized((s) => this.attempt(s, vin, command));
+    return this.authorized((s) => this.attempt(s, vin, command, stopped));
   }
 
   /**
@@ -175,12 +176,21 @@ export class FordApi {
     return Math.floor(this.nowMs() / 1000);
   }
 
-  private async attempt(s: Session, vin: string, c: Command): Promise<Outcome | null> {
-    if (c === "horn_and_lights") return this.dispatch(s, vin, c, null);
+  private async attempt(s: Session, vin: string, c: Command, stopped: () => string | null): Promise<Outcome | null> {
+    // Nothing awaits between this and the request.
+    const check = (): void => {
+      const why = stopped();
+      if (why !== null) throw new FordError("refused", why);
+    };
+    if (c === "horn_and_lights") {
+      check();
+      return this.dispatch(s, vin, c, null);
+    }
     // Opened first, so the answer can't arrive before anyone listens.
     const socket = await this.openSocket(s, vin);
     if (!socket) return null;
     try {
+      check();
       if (c === "refresh_vehicle") this.countRefresh(vin);
       return await this.dispatch(s, vin, c, socket);
     } finally {

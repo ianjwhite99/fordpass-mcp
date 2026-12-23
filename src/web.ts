@@ -273,8 +273,8 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
       await user.setCommands(secret, Object.fromEntries(COMMANDS.map((c) => [c.name, field(form, c.name)])));
       return redirect("/");
     case "/agents/remove":
-      await user.removeAgent(secret, field(form, "id"));
-      await revokeGrants(env, v.userId, field(form, "id"));
+      // Listing the grants of an agent that never was would use up the free plan's KV lists.
+      if (await user.removeAgent(secret, field(form, "id"))) await revokeGrants(env, v.userId, field(form, "id"));
       return redirect("/");
     case "/ford/disconnect":
       await user.fordDisconnect(secret);
@@ -323,6 +323,8 @@ async function consentPage(request: Request, url: URL, env: Env, v: Visitor): Pr
     if (wait > 0) return messagePage("Too many agents at once", waitText(wait), 429, retryAfter(wait));
     const auth = await env.OAUTH_PROVIDER.parseAuthRequest(request);
     const about = await env.OAUTH_PROVIDER.describeConsent(auth);
+    const target = new URL(about.redirectUri).origin;
+    if (!isPlainOrigin(target)) return messagePage("This app can't connect", "It wants its answer at an address that this site doesn't accept.", 400);
     const consent = await env.OAUTH_PROVIDER.beginConsent(auth);
     const name = clientName(about.clientName);
     return page(`Connect ${name}`, html`
@@ -340,7 +342,7 @@ ${commandLines(commands)}
 <form method="post" action="/authorize">
 ${hidden("csrf", v.csrf)}${hidden("handle", consent.handle)}
 <div class="actions wide"><button name="answer" value="deny" class="plain">Don't connect</button><button name="answer" value="approve">Connect</button></div>
-</form>`, { headers: consent.headers, formTarget: new URL(about.redirectUri).origin });
+</form>`, { headers: consent.headers, formTarget: target });
   } catch (e) {
     return consentProblem(e);
   }
@@ -368,6 +370,12 @@ async function consentAnswer(request: Request, env: Env, v: Visitor, form: Form)
     return consentProblem(e);
   }
 }
+
+/**
+ * Whether an origin can go into the Content-Security-Policy as it is. A registered host can hold `;` or `*`, which would
+ * change the policy. An app's own scheme has the origin "null", which allows nothing.
+ */
+const isPlainOrigin = (origin: string): boolean => origin === "null" || /^https?:\/\/([a-z0-9.-]+|\[[0-9a-f:]+\])(:\d+)?$/.test(origin);
 
 /** What a new agent may do at once, because the choices apply to all of a user's agents. */
 function commandLines(commands: Modes): Html {

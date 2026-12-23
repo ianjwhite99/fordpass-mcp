@@ -33,13 +33,18 @@ export const LIMITS = {
   /**
    * `grant` is the existing connection that the request is about, or null. A normal agent renews its
    * access about 6 times a day. The total counts only requests about no connection. Connected agents
-   * have none, because one user could connect enough agents to use it up for everyone.
+   * have none, because one user could connect enough agents to use it up for everyone. Each renewal costs KV
+   * writes, though, so all agents of one user share a limit.
    */
   token: (from: string, grant: string | null): Limit[] => [
     { key: `token/${from}`, max: 300, windowS: 600 },
     { key: `token/day/${from}`, max: 600, windowS: DAY_S },
-    grant ? { key: `grant/${grant}`, max: 40, windowS: DAY_S } : { key: "token/unknown", max: 2000, windowS: DAY_S },
+    ...(grant
+      ? [{ key: `grant/${grant}`, max: 20, windowS: DAY_S }, { key: `grants/${grant.split(":")[0]}`, max: 80, windowS: DAY_S }]
+      : [{ key: "token/unknown", max: 2000, windowS: DAY_S }]),
   ],
+  /** Ending a disconnected agent's grant lists KV keys, which the free plan allows 1,000 times a day. Its app may go on calling for a while. */
+  revoke: (agent: string): Limit[] => [{ key: `revoke/${agent}`, max: 3, windowS: DAY_S }],
   /** Every consent page costs a KV write, and the free plan has 1,000 a day for everything. */
   consent: (userId: string): Limit[] => [
     { key: `consent/hour/${userId}`, max: 20, windowS: HOUR_S },

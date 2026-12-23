@@ -444,6 +444,39 @@ it("a command turned off while Ford is asked for the vehicles isn't sent", async
   expect(net.count("/commands")).toBe(0);
 });
 
+it.each([
+  ["turning it off", () => user.setCommands(session, {})],
+  ["disconnecting the agent", () => user.removeAgent(session, agent)],
+  ["disconnecting Ford", () => user.fordDisconnect(session)],
+  ["deleting the account", () => user.destroy()],
+])("%s stops a command that still waits for new Ford tokens", async (_, stop) => {
+  await user.setCommands(session, { horn_and_lights: "allow", lock_vehicle: "allow" });
+  // The tokens have run out, and Ford is slow to give new ones.
+  net.on("oidc/token", [200, { access_token: "SECRETcar", expires_in: 3600 }]);
+  session = await signIn();
+  await use("list_vehicles");
+  later(3600);
+  const { promise: slow, resolve: release } = Promise.withResolvers<void>();
+  const { promise: reached, resolve: reach } = Promise.withResolvers<void>();
+  vi.spyOn(FetchNet.prototype, "send").mockImplementation(async (r) => {
+    if (r.url.includes("token")) {
+      reach();
+      await slow;
+    }
+    return net.send(r);
+  });
+  net.sockets.push([done("lock")]);
+  const calls = ["horn_and_lights", "lock_vehicle"].map((tool) => user.agentCall(agent, tool, {}, true));
+  await reached;
+  const stopping = stop();
+  await new Promise((r) => setTimeout(r, 5));
+  release();
+  await stopping;
+  await Promise.all(calls);
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+});
+
 it("a call doesn't wait for a slow vehicle, and the result can be read later", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
   const id = await ask();

@@ -208,7 +208,7 @@ step("an agent can't use the website, and other sites can't submit its forms", a
   assert.match(await (await a1.raw("/")).text(), /<h1>Sign in with Ford/);
   assert.equal((await alice.post("/commands", { unlock_vehicle: "allow" })).status, 403);
   const csrf = /name="csrf" value="([^"]+)"/.exec((await alice.get("/")).text)[1];
-  for (const Origin of ["https://evil.example", "https://other.dorne.dev", "null"]) {
+  for (const Origin of ["https://evil.example", "https://other.example", "null"]) {
     assert.equal((await alice.post("/commands", { csrf, unlock_vehicle: "allow" }, { Origin })).status, 403);
   }
   assert.equal((await a1.tools()).length, 4);

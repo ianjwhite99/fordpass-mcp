@@ -134,9 +134,6 @@ async function dispatch(agent: Agent, tools: Tool[], method: string, params: Rec
 }
 
 const META = "io.modelcontextprotocol/";
-/** For how long a client may keep the tool list. The user can change it on the website at any time. */
-const LIST_TTL_MS = 60_000;
-
 /** Whether an app that declared these capabilities can show the user a form. An empty `elicitation` means that too. */
 function showsForms(capabilities: Record<string, unknown>): boolean {
   const e = capabilities["elicitation"];
@@ -154,7 +151,8 @@ async function dispatchStandalone(agent: Agent, tools: Tool[], headers: Headers,
     throw new RpcError(-32020, "the headers do not match the body");
   }
   if (version !== STANDALONE) throw new RpcError(-32022, "unsupported protocol version", 400, { supported: [STANDALONE, ...VERSIONS], requested: version });
-  const cache = { ttlMs: LIST_TTL_MS, cacheScope: "private" };
+  // Not to be kept: the user can turn commands on and off at any time.
+  const cache = { ttlMs: 0, cacheScope: "private" };
   const complete = { resultType: "complete", _meta: { [`${META}serverInfo`]: serverInfo } };
   if (method === "server/discover") {
     return { ...complete, ...cache, supportedVersions: [STANDALONE, ...VERSIONS], capabilities: { tools: {} }, instructions: about(tools) };

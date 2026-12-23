@@ -128,7 +128,7 @@ async function signInPage(request: Request, env: Env, next: string, { problem, s
   const csrf = hidden("csrf", await csrfOf(s.sealed));
   const { scheme, label } = findRegion(s.region)!;
   const why = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
-    : "Let an AI agent check your Ford, and ask you before it does anything to it. Sign in with your FordPass account.";
+    : "Let an AI agent check your Ford. You choose what else it may do, and whether it has to ask you first. Sign in with your FordPass account.";
   return page("Sign in with Ford", html`
 <h1>Sign in with Ford</h1>
 <p>${why}</p>

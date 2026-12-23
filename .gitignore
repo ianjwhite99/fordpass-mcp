@@ -1,8 +1,4 @@
 # Build output
-/.blood/
-/build/
-/fordpass-mcp
-__pycache__/
 node_modules/
 .wrangler/
 

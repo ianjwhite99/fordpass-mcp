@@ -2,7 +2,7 @@
  * The vehicle API: garage, status and commands.
  *
  * The URLs, headers, command names and state names are from ha-fordpass `fordpass_bridge.py`
- * (Apache-2.0, see ../../../NOTICE).
+ * (Apache-2.0, see ../../NOTICE).
  */
 import { type FordAuth, FordError, type Session, USER_AGENT } from "./auth";
 import { type Net, NetError, type NetResponse, type Socket } from "./net";

@@ -1,7 +1,7 @@
 /**
  * The vehicle state that Ford's websocket sends in pieces: merging the pieces, and summarising them.
  *
- * The merge rules and the metric names and units are from ha-fordpass (Apache-2.0, see ../../../NOTICE).
+ * The merge rules and the metric names and units are from ha-fordpass (Apache-2.0, see ../../NOTICE).
  */
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };

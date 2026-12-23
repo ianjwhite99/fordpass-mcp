@@ -9,6 +9,8 @@ export interface Tool {
   readOnly: boolean;
   /** Whether the user has to say yes each time. */
   asks?: boolean;
+  /** Whether that yes counts only in the popup of the agent's app, because the app has said that it can show one. */
+  popupOnly?: boolean;
 }
 
 export interface CommandTool extends Tool {
@@ -56,12 +58,15 @@ export const CODE = "confirmation_code";
 
 /**
  * The tool as an app sees it that can't show the user a question, so that the agent has to ask in the chat. Every
- * command takes the code, because apps may keep an old tool list after the user changes a command's mode.
+ * command takes the code, because apps may keep an old tool list after the user changes a command's mode. An app that
+ * could show a question before, in another chat or version, gets no code, so there the agent can't ask instead.
  */
 export const forChat = (t: Tool): Tool => t.readOnly ? t : {
   ...t,
-  about: t.asks ? `${t.about} This app can't ask them, so you have to: the first call sends nothing and returns the question and a code.` : t.about,
-  args: [...t.args, { name: CODE, about: "Leave it out, unless an earlier call of this tool returned a code and the user has since said yes in the chat.", required: false }],
+  about: !t.asks ? t.about
+    : t.popupOnly ? `${t.about} That takes a popup that their app can't show here, so the call is refused.`
+    : `${t.about} This app can't ask them, so you have to: the first call sends nothing and returns the question and a code.`,
+  args: [...t.args, { name: CODE, about: "Leave it out, unless an earlier call of this tool returned a code and the user has since said yes in the chat. Give the same `vin` with it.", required: false }],
 };
 
 export const findCommand = (name: string): CommandTool | undefined => COMMANDS.find((c) => c.name === name);

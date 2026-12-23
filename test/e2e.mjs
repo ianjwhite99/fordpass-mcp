@@ -21,13 +21,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const YES = { action: "accept", content: {} };
 
-/** An MCP client with its own OAuth registration, like a real agent whose app can show questions. */
+/** An MCP client with its own OAuth registration, like a real agent. `popup`: its app can show questions. */
 class Agent {
   questions = []; // what its app showed the user
   reply = async () => ({ action: "decline" }); // what the user does then
 
-  constructor(name) {
+  constructor(name, popup = true) {
     this.name = name;
+    this.popup = popup;
     const agent = this;
     this.auth = {
       redirectUrl: "http://localhost:4567/callback",
@@ -48,8 +49,8 @@ class Agent {
 
   /** `consent` gets the address the agent opens in the browser and returns where the browser ended up. */
   newClient() {
-    const client = new Client({ name: this.name, version: "1" }, { capabilities: { elicitation: { form: {} } }, versionNegotiation: { mode: "auto" } });
-    client.setRequestHandler("elicitation/create", async ({ params }) => {
+    const client = new Client({ name: this.name, version: "1" }, { capabilities: this.popup ? { elicitation: { form: {} } } : {}, versionNegotiation: { mode: "auto" } });
+    if (this.popup) client.setRequestHandler("elicitation/create", async ({ params }) => {
       this.questions.push(params.message);
       return this.reply(params);
     });
@@ -97,6 +98,7 @@ const bob = new Browser(origin);
 const a1 = new Agent("Claude <b>Code</b>");
 const a2 = new Agent("Second agent");
 const a3 = new Agent("Agent in another browser");
+const c1 = new Agent("Agent without a popup", false);
 const b1 = new Agent("Bob's agent");
 
 /** Chooses the modes of commands on the settings page. All others are turned off. */
@@ -237,10 +239,14 @@ step("no, a closed question and a disabled command send nothing", async () => {
 
 step("an app that can't show questions has the agent ask in the chat, and sends once after the yes", async () => {
   await choose(alice, { lock_vehicle: "ask" });
-  const old = new OldClient({ name: "Old app", version: "1" }, { capabilities: { elicitation: {} } });
-  await old.connect(new OldTransport(new URL(`${origin}/mcp`), { authProvider: a1.auth }));
-  const silent = new Client({ name: "Silent app", version: "1" }, { versionNegotiation: { mode: "auto" } });
-  await silent.connect(a1.transport());
+  await c1.connect(async (path) => approve(alice, await alice.get(path)));
+  const oldApp = async (agent) => {
+    const client = new OldClient({ name: "Old app", version: "1" }, { capabilities: { elicitation: {} } });
+    await client.connect(new OldTransport(new URL(`${origin}/mcp`), { authProvider: agent.auth }));
+    return client;
+  };
+  const old = await oldApp(c1);
+  const silent = c1.client;
   const lock = async (client, args = {}) => (await client.callTool({ name: "lock_vehicle", arguments: args })).content[0].text;
   for (const client of [old, silent]) {
     const sent = ford.commands.length;
@@ -249,11 +255,27 @@ step("an app that can't show questions has the agent ask in the chat, and sends 
     const [, vin, confirmation_code] = /with vin "(\w+)" and confirmation_code "([\w-]+)"/.exec(text);
     assert.equal(vin, VIN);
     assert.match(await lock(client, { vin, confirmation_code: "made-up" }), /doesn't belong/);
+    assert.match(await lock(client, { confirmation_code }), /doesn't belong/);
     assert.equal(ford.commands.length, sent);
     assert.match(await lock(client, { vin, confirmation_code }), /^Done/);
     assert.match(await lock(client, { vin, confirmation_code }), /already used/);
     assert.equal(ford.commands.length, sent + 1);
   }
+  assert.equal(ford.commands.length, 3);
+  assert.match((await alice.get("/")).text, /Lock the doors<br>[^\n]*approved in the chat, says the agent.*Unlock the doors<br>[^\n]*approved in the popup/s);
+  // The first agent's app has shown the popup, so without it there is no way around it.
+  const noPopup = new Client({ name: "Without its popup", version: "1" }, { versionNegotiation: { mode: "auto" } });
+  await noPopup.connect(a1.transport());
+  for (const client of [await oldApp(a1), noPopup]) {
+    const text = await lock(client);
+    assert.match(text, /^Nothing was sent.*in a popup/);
+    assert.doesNotMatch(text, /confirmation_code|http/);
+  }
+  // Turning a command off declines what waits for it, also after it is on again.
+  const [, vin, confirmation_code] = /with vin "(\w+)" and confirmation_code "([\w-]+)"/.exec(await lock(old));
+  await choose(alice, {});
+  await choose(alice, { lock_vehicle: "ask" });
+  assert.match(await lock(old, { vin, confirmation_code }), /did not approve/);
   assert.equal(ford.commands.length, 3);
   await choose(alice, { lock_vehicle: "allow" });
   const asked = a1.questions.length;

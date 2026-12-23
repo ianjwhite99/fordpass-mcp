@@ -7,9 +7,11 @@ const P = "io.modelcontextprotocol/";
 const VERSION = "2026-07-28";
 let calls: unknown[][];
 let connected: boolean;
+let popupOnly: boolean;
 
 const agent: Agent = {
-  tools: async () => (connected ? [...READ_TOOLS, inMode(COMMANDS[0]!, "ask")] : null),
+  tools: async () => (connected ? [...READ_TOOLS, { ...inMode(COMMANDS[0]!, "ask"), popupOnly }] : null),
+  canAsk: async () => void calls.push(["canAsk"]),
   call: async (name, args, canAsk) => {
     calls.push(["call", name, args, canAsk]);
     return canAsk ? { id: "id-1", question: "Lock the doors?" } : { text: "can't ask", isError: true };
@@ -23,6 +25,7 @@ const agent: Agent = {
 beforeEach(() => {
   calls = [];
   connected = true;
+  popupOnly = false;
 });
 
 interface Options {
@@ -60,6 +63,9 @@ it("only an app that can't show a question gets the code, and is told that the a
     return { instructions, tools, lock: tools.find((t) => t.name === "lock_vehicle") };
   };
   const native = await seen({ elicitation: {} });
+  // Saying so is enough to be remembered, before any command.
+  expect(calls).toEqual([["canAsk"], ["canAsk"]]);
+  calls = [];
   expect(JSON.stringify(native)).not.toMatch(/confirmation_code|in the chat/);
   expect((await lock({ arguments: { confirmation_code: "x" } })).body.result).toMatchObject({ isError: true, content: [{ text: "This tool does not take one of those arguments." }] });
   expect(calls).toEqual([]);
@@ -71,6 +77,12 @@ it("only an app that can't show a question gets the code, and is told that the a
   expect(chat.lock.inputSchema.required).toEqual([]);
   await lock({ arguments: { confirmation_code: "x" } }, { capabilities: {} });
   expect(calls).toEqual([["call", "lock_vehicle", { confirmation_code: "x" }, false]]);
+
+  popupOnly = true;
+  const before = await seen({});
+  expect(before.instructions).toMatch(/in a popup that their app can't show here, so those are refused/);
+  expect(before.lock.description).toContain("so the call is refused");
+  expect(before.instructions + before.lock.description).not.toMatch(/returns a|a code|website/);
 });
 
 it("a question goes to the app, and only the app's answer comes back", async () => {
@@ -143,7 +155,7 @@ it("malformed and unsupported requests get the errors that clients go by", async
   for (const gone of ["initialize", "ping", "nope"]) expect(await code(send(gone))).toEqual([404, -32601]);
   const newer = await send("tools/list", {}, { headers: { "MCP-Protocol-Version": "2099-01-01" }, meta: { [`${P}protocolVersion`]: "2099-01-01", [`${P}clientCapabilities`]: {} } });
   expect([newer.status, newer.body.error]).toMatchObject([400, { code: -32022, data: { supported: [VERSION, "2025-11-25", "2025-06-18", "2025-03-26"], requested: "2099-01-01" } }]);
-  expect(calls).toEqual([]);
+  expect(calls.filter(([what]) => what !== "canAsk")).toEqual([]);
   connected = false;
   await expect(send("server/discover")).rejects.toThrow();
 });

@@ -624,6 +624,25 @@ it("the page that connects an agent names what it may do without asking", async 
   expect(text).toContain("After you say yes in its app, or to the agent in the chat if the app can't ask: lock the doors</li>");
 });
 
+it("the history says whether a command was approved in the popup or in the chat", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const browser = await join();
+  await browser.submit(await browser.get("/"), "/commands", [["lock_vehicle", "ask"], ["unlock_vehicle", "ask"]]);
+  const chat = await connect(browser);
+  const text = await tool(chat.access_token, "lock_vehicle");
+  const [, vin, confirmation_code] = /with vin "(\w+)" and confirmation_code "([\w-]+)"/.exec(text)!;
+  expect((await browser.get("/")).text).not.toContain("approved in the");
+  await tool(chat.access_token, "lock_vehicle", { vin, confirmation_code });
+  const popup = await connect(browser);
+  const id = (await ask(popup.access_token, "unlock_vehicle")).result.requestState;
+  await ask(popup.access_token, "unlock_vehicle", { requestState: id, inputResponses: { approval: { action: "accept", content: {} } } });
+  const { text: home } = await browser.get("/");
+  expect(home).toMatch(/Unlock the doors<br><span class="quiet small">Agent, just now, approved in the popup/);
+  expect(home).toMatch(/Lock the doors<br><span class="quiet small">Agent, just now, approved in the chat, says the agent/);
+  // The same connection, without its popup.
+  expect(await tool(popup.access_token, "unlock_vehicle")).toMatch(/in a popup/);
+});
+
 it("the website no longer answers for an agent's command", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();

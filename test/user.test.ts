@@ -22,7 +22,9 @@ let agent: string;
 const later = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
 const done = (type: string) => JSON.stringify({ _data: { states: { [type]: { commandId: "c", value: { toState: "SUCCESS" } } } } });
 const settle = () => Promise.all(state.background);
-const status = async (id: string) => (await use("command_status", { request_id: id })).text;
+const status = async (id: string, canAsk = true) => (await use("command_status", { request_id: id }, canAsk)).text;
+/** What the settings page says became of the commands, the newest first. */
+const history = async () => (await user.account(session)).requests.map((r) => [r.tool, r.state, r.approval]);
 
 /** Uses a tool from an app that can show questions. */
 async function use(tool: string, args: Record<string, string> = {}, canAsk = true): Promise<Reply> {
@@ -124,7 +126,7 @@ async function askInChat(tool = "lock_vehicle", args: Record<string, string> = {
   if (isError || !code) throw new Error(text);
   return code;
 }
-const confirm = async (code: string, tool = "lock_vehicle", args: Record<string, string> = {}) => (await use(tool, { ...args, confirmation_code: code }, false)).text;
+const confirm = async (code: string, tool = "lock_vehicle", args: Record<string, string> = { vin: VIN }) => (await use(tool, { ...args, confirmation_code: code }, false)).text;
 
 it("without elicitation, the first call sends nothing and has the agent ask, and the confirmed call sends once", async () => {
   await user.setCommands(session, { unlock_vehicle: "ask" });
@@ -135,7 +137,7 @@ it("without elicitation, the first call sends nothing and has the agent ask, and
   expect(first.text).toContain("Say no if you didn't ask for this.");
   expect(first.text).toMatch(new RegExp(`Only if they clearly say yes, call unlock_vehicle again with vin "${VIN}" and confirmation_code "[\\w-]{22}"`));
   const code = /confirmation_code "([\w-]+)"/.exec(first.text)![1]!;
-  expect(await status(code)).toMatch(/waiting for the user/);
+  expect(await status(code, false)).toMatch(/waiting for the user/);
   // However often it calls without the code, and with an empty one, which some models fill in.
   await askInChat("unlock_vehicle");
   await askInChat("unlock_vehicle", { confirmation_code: "" });
@@ -189,13 +191,13 @@ it("a code counts only for the same user, agent, command and vehicle", async () 
 it("a code does nothing for a command turned off meanwhile, or a disconnected agent", async () => {
   const off = await askInChat();
   await user.setCommands(session, {});
-  expect(await confirm(off)).toMatch(/turned off, so nothing was sent/);
+  expect(await confirm(off)).toMatch(/did not approve lock_vehicle, so nothing was sent/);
   expect((await use("lock_vehicle", {}, false)).text).toMatch(/turned off, so nothing was sent/);
   await user.setCommands(session, ASK);
-  expect(await confirm(off)).toMatch(/already used/);
+  expect(await confirm(off)).toMatch(/did not approve/);
   const gone = await askInChat();
   await user.removeAgent(session, agent);
-  expect(await user.agentCall(agent, "lock_vehicle", { confirmation_code: gone }, false)).toBeNull();
+  expect(await user.agentCall(agent, "lock_vehicle", { vin: VIN, confirmation_code: gone }, false)).toBeNull();
   await settle();
   expect(net.count("/commands")).toBe(0);
 });
@@ -204,9 +206,118 @@ it("a code can't stand in for the app's own question, nor the other way round", 
   const code = await askInChat();
   expect(await user.agentCall(agent, "lock_vehicle", { confirmation_code: code }, true)).toHaveProperty("question");
   expect(await answer(code, "yes")).toMatch(/waiting for the user/);
-  expect(await confirm(await ask())).toMatch(/doesn't belong/);
+  expect(await confirm(await ask())).toMatch(/in a popup/);
+  // Nor for an agent that never had a popup, if it got hold of the id of a question.
+  const id = await ask();
+  state.storage.sql.exec("UPDATE agents SET popup = 0");
+  expect(await confirm(id)).toMatch(/doesn't belong/);
   await settle();
   expect(net.count("/commands")).toBe(0);
+});
+
+it("an agent whose app could show the popup gets no code any more, and its older codes are worth nothing", async () => {
+  const older = await askInChat();
+  const chatOnly = await user.addAgent(session, "client2", "Chat only", "localhost", true);
+  await user.agentCanAsk(agent);
+  const refused = await use("lock_vehicle", {}, false);
+  expect(refused).toEqual({ isError: true, text: expect.stringMatching(/^Nothing was sent\..*in a popup.*A yes in this chat doesn't count/) });
+  expect(refused.text).not.toMatch(/confirmation_code|https?:|website|settings/);
+  expect(await confirm(older)).toBe(refused.text);
+  const seen = async (who: string) => (await user.agentTools(who))!.filter((t) => t.popupOnly).map((t) => t.name);
+  expect([await seen(agent), await seen(chatOnly)]).toEqual([["lock_vehicle", "refresh_vehicle"], []]);
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+  // The popup goes on working, and an agent whose app never had one still asks in the chat.
+  net.sockets.push([done("lock")]);
+  expect(await answer(await ask(), "yes")).toMatch(/^Done/);
+  expect(await user.agentCall(chatOnly, "lock_vehicle", {}, false)).toMatchObject({ isError: false, text: expect.stringContaining("confirmation_code") });
+  // A command that needs no yes needs no popup.
+  await user.setCommands(session, { lock_vehicle: "allow" });
+  net.sockets.push([done("lock")]);
+  expect((await use("lock_vehicle", {}, false)).text).toMatch(/^Done/);
+});
+
+it("one question in the popup is enough to end the fallback, and connecting again starts over", async () => {
+  await answer(await ask(), "no");
+  expect((await use("lock_vehicle", {}, false)).text).toMatch(/in a popup/);
+  agent = await user.addAgent(session, "client", "Agent", "localhost", true);
+  await askInChat();
+});
+
+it("the history tells a yes in the popup from one in the chat", async () => {
+  net.sockets.push([done("lock")], [done("statusRefresh")], [done("unlock")]);
+  await confirm(await askInChat());
+  await answer(await ask("refresh_vehicle"), "yes", "refresh_vehicle");
+  await answer(await ask(), "no");
+  await user.setCommands(session, { ...ASK, unlock_vehicle: "allow" });
+  await use("unlock_vehicle");
+  expect(await history()).toEqual([
+    ["unlock_vehicle", "done", ""], ["lock_vehicle", "declined", ""], ["refresh_vehicle", "done", "popup"], ["lock_vehicle", "done", "chat"],
+  ]);
+});
+
+it("turning a command off declines what is waiting for it, and turning it on again doesn't bring that back", async () => {
+  const code = await askInChat();
+  const other = await askInChat("refresh_vehicle");
+  const popup = await user.addAgent(session, "client2", "Popup", "localhost", true);
+  const asked = await user.agentCall(popup, "lock_vehicle", {}, true);
+  if (!asked || !("question" in asked)) throw new Error("no question");
+  await user.setCommands(session, { refresh_vehicle: "ask" });
+  expect(await history()).toEqual([["lock_vehicle", "declined", ""], ["refresh_vehicle", "waiting_in_chat", ""], ["lock_vehicle", "declined", ""]]);
+  await user.setCommands(session, ASK);
+  expect(await confirm(code)).toMatch(/did not approve lock_vehicle, so nothing was sent/);
+  expect(await answer(asked.id, "yes", "lock_vehicle", {}, popup)).toMatch(/did not approve/);
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+  net.sockets.push([done("statusRefresh")]);
+  expect(await confirm(other, "refresh_vehicle")).toMatch(/^Done/);
+});
+
+it("disconnecting Ford declines everything that is waiting, so signing in again doesn't bring it back", async () => {
+  const code = await askInChat();
+  const popup = await user.addAgent(session, "client2", "Popup", "localhost", true);
+  const asked = await user.agentCall(popup, "refresh_vehicle", {}, true);
+  if (!asked || !("question" in asked)) throw new Error("no question");
+  await user.fordDisconnect(session);
+  expect(await history()).toEqual([["refresh_vehicle", "declined", ""], ["lock_vehicle", "declined", ""]]);
+  await signIn();
+  expect(await confirm(code)).toMatch(/did not approve/);
+  expect(await answer(asked.id, "yes", "refresh_vehicle", {}, popup)).toMatch(/did not approve/);
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+});
+
+it("a command asked for while Ford is being disconnected doesn't start waiting", async () => {
+  const ford = holdFord("/garage");
+  const call = use("lock_vehicle", {}, false);
+  await ford.reached;
+  await user.fordDisconnect(session);
+  ford.release();
+  expect((await call).text).toMatch(/No Ford account is connected/);
+  expect(await history()).toEqual([]);
+});
+
+it("a code needs the vehicle it was given for, named again", async () => {
+  const code = await askInChat();
+  for (const args of [{}, { vin: "" }, { vin: "1FTFW1ED5NFA00002" }] as Record<string, string>[]) {
+    expect(await confirm(code, "lock_vehicle", args)).toMatch(/doesn't belong to this command and vehicle, so nothing was sent/);
+  }
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+  net.sockets.push([done("lock")]);
+  expect(await confirm(code)).toMatch(/^Done/);
+});
+
+it("an account from before popups were remembered keeps its agents and history", async () => {
+  const code = await askInChat();
+  state.storage.sql.exec("ALTER TABLE agents DROP COLUMN popup");
+  state.storage.sql.exec("ALTER TABLE requests DROP COLUMN approval");
+  for (let i = 0; i < 2; i++) user = new User(state as unknown as DurableObjectState, env);
+  expect(await history()).toEqual([["lock_vehicle", "waiting_in_chat", ""]]);
+  net.sockets.push([done("lock")]);
+  expect(await confirm(code)).toMatch(/^Done/);
+  await answer(await ask(), "no");
+  expect((await use("lock_vehicle", {}, false)).text).toMatch(/in a popup/);
 });
 
 it("a command that the user allowed is sent at once from any app", async () => {
@@ -231,7 +342,7 @@ it("commands are off unless they are clearly turned on, and ones ticked before t
 it("nothing is sent for a disconnected agent or a command turned off meanwhile", async () => {
   const off = await ask();
   await user.setCommands(session, {});
-  expect(await answer(off, "yes")).toMatch(/turned off/);
+  expect(await answer(off, "yes")).toMatch(/did not approve/);
   await user.setCommands(session, ASK);
   const gone = await ask();
   await user.removeAgent(session, agent);
@@ -397,15 +508,17 @@ it("an account from before Ford was the only sign-in is erased as soon as anythi
   expect(await new User(state as unknown as DurableObjectState, env).hasSession(session)).toBe(true);
 });
 
-/** Holds back Ford's answers until `release` is called. `reached` resolves at the first request. */
-function holdFord() {
+/** Holds back Ford's answers until `release` is called, or only those to addresses with `part` in them. `reached` resolves at the first one. */
+function holdFord(part = "") {
   let release!: () => void;
   let arrive!: () => void;
   const held = new Promise<void>((r) => (release = r));
   const reached = new Promise<void>((r) => (arrive = r));
   vi.spyOn(FetchNet.prototype, "send").mockImplementation(async (r) => {
-    arrive();
-    await held;
+    if (r.url.includes(part)) {
+      arrive();
+      await held;
+    }
     return net.send(r);
   });
   return { release, reached };

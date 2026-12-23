@@ -209,7 +209,7 @@ ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 <h2>Commands</h2>
 <p>Choose what agents may do. These choices apply to every agent you connect.</p>
 <ul>
-<li><strong>Ask me</strong> shows you a yes-or-no question in the agent's app each time. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there.</li>
+<li><strong>Ask me</strong> shows you a yes-or-no question in the agent's app each time. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there. Once an app has been able to show the question, a yes in its chat no longer counts.</li>
 <li><strong>Allow without asking</strong> lets the agent decide. It could unlock or start your vehicle by mistake.</li>
 </ul>
 <form method="post" action="/commands">
@@ -221,7 +221,7 @@ ${COMMANDS.map((c) => html`<div class="choice"><label for="${c.name}">${c.title}
 </section>
 ${recent.length > 0 && html`<section>
 <h2>Recent commands</h2>
-<ul class="rows">${recent.map((r) => html`<li><div>${findCommand(r.tool)?.title}<br><span class="quiet small">${r.agentName}, ${ago(r.createdAt)}${r.detail && `: ${r.detail}`}</span></div><span>${STATE_WORDS[r.state]}</span></li>`)}</ul>
+<ul class="rows">${recent.map((r) => html`<li><div>${findCommand(r.tool)?.title}<br><span class="quiet small">${r.agentName}, ${ago(r.createdAt)}${APPROVAL_WORDS[r.approval]}${r.detail && `: ${r.detail}`}</span></div><span>${STATE_WORDS[r.state]}</span></li>`)}</ul>
 </section>`}
 <section>
 <h2>Your account</h2>
@@ -244,6 +244,8 @@ const MODE_WORDS: Record<Mode, string> = { off: "Off", ask: "Ask me", allow: "Al
 const STATE_WORDS: Record<CommandRequest["state"], string> = {
   waiting: "Waiting for your answer", waiting_in_chat: "Waiting for your answer", declined: "Declined", expired: "Not answered", running: "Running", done: "Done", sent: "Sent", failed: "Failed", unknown: "Result unknown",
 };
+
+const APPROVAL_WORDS: Record<CommandRequest["approval"], string> = { "": "", popup: ", approved in the popup", chat: ", approved in the chat, says the agent" };
 
 function fordSummary(a: Account, v: Visitor): Html {
   if (a.ford === "none") return html`<p>Not connected.</p><a class="button" href="/ford">Sign in with Ford</a>`;

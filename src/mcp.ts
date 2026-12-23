@@ -7,7 +7,8 @@ import { forChat, type Tool, toolJson } from "./tools";
 
 /**
  * The version without a handshake. Only here can a tool have the app ask the user something: the call is answered
- * with a question, the agent's app shows it, and then calls again with the answer. Elsewhere the agent has to ask.
+ * with a question, the agent's app shows it, and then calls again with the answer. Elsewhere the agent has to ask,
+ * unless its app has shown that it can.
  */
 export const STANDALONE = "2026-07-28";
 /** Handshake-based protocol versions, newest first. The parts used here are the same in all of them. */
@@ -35,7 +36,9 @@ export type Answer = "yes" | "no" | "none" | null;
 export interface Agent {
   /** The tools it may see and use, or null when the user has disconnected it. */
   tools(): Promise<Tool[] | null>;
-  /** Null when the user has disconnected it. `canAsk`: its app can show the user a question. If not, the reply tells the agent to ask. */
+  /** Remembers that its app can show the user a question, so that a yes in the chat no longer counts. `call` and `answer` do so too. */
+  canAsk(): Promise<void>;
+  /** Null when the user has disconnected it. `canAsk`: its app can show the user a question. If not, the reply tells the agent to ask, or refuses if the app could before. */
   call(name: string, args: Record<string, string>, canAsk: boolean): Promise<Reply | Question | null>;
   /** The same call again, with the answer to the question `id`. */
   answer(name: string, args: Record<string, string>, id: string, answer: Answer): Promise<Reply | Question | null>;
@@ -50,9 +53,10 @@ class RpcError extends Error {
   }
 }
 
-function instructions(hasCommands: boolean, canAsk: boolean): string {
+function instructions(hasCommands: boolean, canAsk: boolean, popupOnly: boolean): string {
   const asking = canAsk
     ? "For some, the user's app first asks them to approve it."
+    : popupOnly ? "Some the user has to approve in a popup that their app can't show here, so those are refused. A yes in the chat doesn't count."
     : "Some the user has to approve first, and this app can't ask them, so you must: the first call sends nothing and returns a question and a code. "
       + "Ask the user that question in the chat, wait for their reply, and call again with the code only after a clear yes. Never answer for them.";
   const commands = hasCommands
@@ -126,7 +130,7 @@ async function callTool(agent: Agent, tools: Tool[], params: Record<string, unkn
 }
 
 const serverInfo = { name: "fordpass-mcp", version: SERVER_VERSION };
-const about = (tools: Tool[], canAsk: boolean): string => instructions(tools.some((t) => !t.readOnly), canAsk);
+const about = (tools: Tool[], canAsk: boolean): string => instructions(tools.some((t) => !t.readOnly), canAsk, tools.some((t) => t.popupOnly));
 
 /** The result of one request in a handshake-based version, or null when the user has disconnected the agent. */
 async function dispatch(agent: Agent, allowed: Tool[], method: string, params: Record<string, unknown>): Promise<object | null> {
@@ -164,6 +168,7 @@ async function dispatchStandalone(agent: Agent, allowed: Tool[], headers: Header
   }
   if (version !== STANDALONE) throw new RpcError(-32022, "unsupported protocol version", 400, { supported: [STANDALONE, ...VERSIONS], requested: version });
   const canAsk = showsForms(capabilities);
+  if (canAsk && method !== "tools/call") await agent.canAsk();
   const tools = canAsk ? allowed : allowed.map(forChat);
   // Not to be kept: the user can turn commands on and off at any time.
   const cache = { ttlMs: 0, cacheScope: "private" };

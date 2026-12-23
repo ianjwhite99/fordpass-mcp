@@ -11,13 +11,10 @@ You need:
 
 ## 1. Set your address
 
-1. In the Cloudflare dashboard, create a Workers KV namespace and copy its ID.
-2. In your copy of `wrangler.jsonc`, replace these. The values in the repository belong to another server and don't work in your account.
+1. In the Cloudflare dashboard, open **Workers & Pages** and find your subdomain, which ends in `.workers.dev`. Every account has its own, and **Change** next to it lets you pick another. Settle on it before the first deploy, because it is part of your server's address.
+2. In your copy of `wrangler.jsonc`, set `PUBLIC_ORIGIN` to `https://fordpass-mcp.<your subdomain>.workers.dev`, with no slash at the end. `fordpass-mcp` is the `name` in the same file. The value in the repository belongs to another server.
 
-   | Setting | Value |
-   |---|---|
-   | `PUBLIC_ORIGIN` | `https://mcp.<your subdomain>.workers.dev`, with no slash at the end. Your subdomain is shown under **Workers & Pages**, and `mcp` is the `name` in the same file |
-   | `kv_namespaces`, `id` | The ID of your KV namespace |
+You don't have to create any storage. The first deploy creates the KV namespace `fordpass-mcp-oauth-kv` in your account, and later deploys keep using it.
 
 To use a domain in your Cloudflare account instead, such as `fordpass.example.com`:
 
@@ -35,7 +32,7 @@ The server answers at one address only. If you change it later, everyone has to 
 
    | Setting | Value |
    |---|---|
-   | Project name | The same as `name` in `wrangler.jsonc` |
+   | Project name | `fordpass-mcp`, the same as `name` in `wrangler.jsonc` |
    | Production branch | `main` |
    | Build command | Leave empty |
    | Deploy command | `npx wrangler deploy` |
@@ -65,7 +62,7 @@ If signing in or reading the status fails, stop. Trying again and again could ge
 
 ## Your source code is public
 
-The server shows its code at `/source` and gives out a copy at `/source.git`, with your address and the ID of your KV namespace, which are no secrets. Only files that are committed to Git are included, and none of the history or its authors. So never commit a secret. To publish nothing, remove `build` and `assets` from `wrangler.jsonc`, and `sourcePage` from `src/web.ts`.
+The server shows its code at `/source` and gives out a copy at `/source.git`, with your address, which is no secret. Only files that are committed to Git are included, and none of the history or its authors. So never commit a secret. To publish nothing, remove `build` and `assets` from `wrangler.jsonc`, and `sourcePage` from `src/web.ts`.
 
 ## Update from a version where the server could open the tokens
 
@@ -76,6 +73,8 @@ An account is only updated when something reaches it, and Cloudflare can restore
 ## If something goes wrong
 
 - **The build fails:** read its log in the Worker's **Deployments** tab.
+- **The build says that `fordpass-mcp-oauth-kv` already exists:** an earlier deploy created the namespace and then failed. Copy its ID from **Storage & databases > Workers KV** and add it in `wrangler.jsonc`, as `"id"` next to `"binding": "OAUTH_KV"`.
+- **The build says that you need a `workers.dev` subdomain:** open **Workers & Pages** once and choose one, then run the build again.
 - **The build fails at `publish-source.mjs`:** it needs Git and a checkout of your repository, not only the files.
 - **"This server is not set up yet." doesn't go away:** `TOKEN_KEY` is missing or shorter than 32 characters, or `PUBLIC_ORIGIN` isn't a plain `https://` address. The Worker's logs say which.
 - **"Wrong address.":** `PUBLIC_ORIGIN` isn't the address you opened.
@@ -88,4 +87,4 @@ An account is only updated when something reaches it, and Cloudflare can restore
 - The plan allows a limited number of requests a day, and the server can't refuse a flood before it is counted. Use your own domain with a rate limiting rule in Cloudflare, or the paid plan, if that matters to you.
 - The limit of 10 ms of CPU time a request hasn't been measured on Cloudflare.
 
-Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/builds/), [secrets](https://developers.cloudflare.com/workers/configuration/secrets/), [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [KV](https://developers.cloudflare.com/kv/).
+Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/builds/), [secrets](https://developers.cloudflare.com/workers/configuration/secrets/), [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [KV](https://developers.cloudflare.com/kv/), [automatic provisioning](https://developers.cloudflare.com/workers/wrangler/configuration/#automatic-provisioning).

@@ -29,11 +29,11 @@ FordPass accounts from North America, Europe, Australia, New Zealand and South A
 
 ## Get started
 
-1. **Choose a server.** Use the one at `https://mcp.fordpass-mcp.workers.dev` if you [trust whoever runs it](#security), or [host your own](docs/deploy.md) and use its address instead.
-2. **Add it to your agent.** The address is `https://mcp.fordpass-mcp.workers.dev/mcp`. For Claude Code:
+1. **Choose a server.** Use the one at `https://fordpass-mcp.ianwhite.workers.dev` if you [trust whoever runs it](#security), or [host your own](docs/deploy.md) and use its address instead.
+2. **Add it to your agent.** The address is `https://fordpass-mcp.ianwhite.workers.dev/mcp`. For Claude Code:
 
    ```sh
-   claude mcp add --transport http fordpass https://mcp.fordpass-mcp.workers.dev/mcp
+   claude mcp add --transport http fordpass https://fordpass-mcp.ianwhite.workers.dev/mcp
    ```
 
 3. **Sign in with Ford.** Your agent opens a page that takes you through it. [The steps are below](#sign-in-with-ford).

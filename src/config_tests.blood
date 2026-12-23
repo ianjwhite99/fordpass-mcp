@@ -1,0 +1,37 @@
+namespace fordpass.config
+
+priv fn why(text: str) -> str {
+    try { let _ = parse(text)?; "ok" } catch { ConfigError { why } => why }
+}
+
+test "no command is allowed unless the file names it" {
+    assert parse("{}")?.commands.is_empty()
+    assert parse("{\"commands\":[]}")?.commands.is_empty()
+    assert parse("{\"commands\":[\"lock_vehicle\",\"charge_start\"]}")?.commands == ["lock_vehicle", "charge_start"]
+    for bad in ["[\"*\"]", "[\"all\"]", "[\"vehicle_status\"]", "[\"unlock\"]", "[true]", "true", "\"lock_vehicle\"", "{\"lock_vehicle\":true}"] {
+        assert why("{\"commands\":$bad}") != "ok"
+    }
+    for old in ["true", "false"] { assert why("{\"commands_enabled\":$old}").contains("list the allowed tools in `commands`") }
+}
+
+test "bad settings are refused" {
+    assert why("{\"command_enabled\":true}") == "unknown setting `command_enabled`"
+    assert why("{\"command_wait_s\":\"45\"}") == "not valid JSON, or a setting has the wrong type"
+    assert why("{\"region\":\"mars\"}") == "unknown region `mars`"
+    assert why("{\"vin\":\"../../x\"}") == "`vin` must be 17 letters and digits"
+}
+
+test "the test server must be loopback" {
+    assert why("{\"test_server\":\"https://127.0.0.1:8443\"}") == "ok"
+    for url in ["https://evil.example:443", "http://127.0.0.1:80", "https://127.0.0.1:80@evil.example", "https://localhost:1/x"] {
+        assert why("{\"test_server\":\"$url\"}") != "ok"
+    }
+}
+
+test "url moves onto the test server only when one is set" {
+    let c = Config {}
+    assert c.url("https://api.example/x") == "https://api.example/x"
+    c.test_server = "https://localhost:9"
+    assert c.url("https://api.example/x?y=1") == "https://localhost:9/api.example/x?y=1"
+    assert c.url("wss://api.example/ws") == "wss://localhost:9/api.example/ws"
+}

@@ -1,0 +1,417 @@
+/// Sign-in and tokens. The protocol is from ha-fordpass (Apache-2.0, see NOTICE).
+///
+/// Errors carry only fixed text, HTTP status numbers and Ford's numeric error code. Ford's own
+/// messages are never passed on, because they can quote a token or a code.
+namespace fordpass.auth
+
+@derive(Eq, Show)
+pub enum AuthError {
+    /// Nobody is signed in, or Ford ended the session. The user has to sign in again.
+    SignInNeeded { why: str }
+    /// A network problem or an answer Ford normally never sends. Trying again later may work.
+    Unavailable { why: str }
+    /// The token files could not be read or written.
+    Storage { why: str }
+}
+
+/// What the vehicle API needs. Never log it, show it, or put it in an error.
+pub struct Session {
+    /// The Ford token (`auth-token` header).
+    pub ford: str
+    /// The Autonomic token (`Authorization: Bearer`).
+    pub autonomic: str
+}
+
+/// Safe to show.
+@derive(Eq, Show)
+pub struct Status {
+    pub signed_in: bool
+    pub region_key: str
+    /// Unix seconds; 0 when signed out.
+    pub access_expires_at: i64
+    /// A sign-in was started and its link has not been pasted back yet.
+    pub sign_in_pending: bool
+}
+
+const CAT_URL: str = "https://api.foundational.ford.com/api/token/v2"
+const AUTONOMIC_URL: str = "https://accounts.autonomic.ai/v1/auth/oidc/token"
+
+const PENDING_FILE: str = "pending.json"
+const TOKENS_FILE: str = "tokens.json"
+const LOCK_FILE: str = "auth.lock"
+
+const PENDING_MAX_AGE_S: i64 = 3600
+/// A token this close to its end could expire on the way to Ford.
+const EXPIRY_MARGIN_S: i64 = 60
+const DEFAULT_LIFETIME_S: i64 = 300
+const MAX_LIFETIME_S: i64 = 31536000
+/// Ford can lock an account that keeps sending a refresh token it refuses.
+const MAX_REJECTIONS: u64 = 3
+/// An outage of the vehicle service ends by itself, so failures only cause a pause.
+const MAX_FAILURES: u64 = 3
+const FAILURE_PAUSE_S: i64 = 300
+
+/// A started sign-in: what `complete` needs once the user pastes the link.
+@derive(std.Json)
+priv struct Pending {
+    region_key: str
+    verifier: str
+    state: str
+    started_at: i64
+}
+
+@derive(std.Json)
+priv struct Tokens {
+    region_key: str
+    ford: str
+    ford_refresh: str
+    ford_expires_at: i64
+    /// Empty: has to be fetched with the current Ford refresh token.
+    autonomic: str = ""
+    autonomic_expires_at: i64 = 0
+    /// Refreshes Ford refused in a row.
+    rejections: u64 = 0
+    /// Token requests the vehicle service refused in a row, and ones that failed in any other way.
+    autonomic_rejections: u64 = 0
+    autonomic_failures: u64 = 0
+    /// After too many failures, nothing is sent before this time.
+    autonomic_retry_at: i64 = 0
+    /// Ford will not take these tokens again, so nothing may send them.
+    ended: bool = false
+}
+
+/// The useful part of a token answer.
+priv struct Grant {
+    access: str
+    /// Empty when the answer had none.
+    refresh: str
+    expires_at: i64
+}
+
+priv fn now_s() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+priv fn signed_out() -> AuthError { AuthError.SignInNeeded { why: "not signed in; start a sign-in" } }
+
+priv fn session_ended() -> AuthError { AuthError.SignInNeeded { why: "Ford ended this session; start a new sign-in" } }
+
+priv fn bad_link() -> AuthError {
+    AuthError.SignInNeeded { why: "that is not the link Ford redirects to after login; copy the whole link, or start a new sign-in" }
+}
+
+priv fn home_of(c: fordpass.config.Config) -> fordpass.regions.Region fails { AuthError } {
+    let .Some(r) = fordpass.regions.find(c.region_key) else { fail AuthError.Unavailable { why: "the configured region is unknown" } }
+    r
+}
+
+/// Two servers can share one data directory. Without the lock both could spend the same refresh
+/// token, and Ford would refuse the second. Never nest it: the inner call would wait forever.
+priv fn locked<R>(dir: str, f: () -> R from { f } fails E) -> R needs { std.sys.Fs } fails { AuthError, E } {
+    try { fordpass.store.locked(dir, LOCK_FILE, f)? } catch {
+        fordpass.store.StoreError { why } => fail AuthError.Storage { why }
+        _ => ?
+    }
+}
+
+priv fn load(dir: str, name: str) -> Option<str> needs { std.sys.Fs } fails { AuthError } {
+    fordpass.store.read(dir, name) catch { fordpass.store.StoreError { why } => fail AuthError.Storage { why } }
+}
+
+priv fn save(dir: str, name: str, text: str) needs { std.sys.Fs } fails { AuthError } {
+    fordpass.store.write(dir, name, text) catch { fordpass.store.StoreError { why } => fail AuthError.Storage { why } }
+}
+
+priv fn load_tokens(dir: str) -> Option<Tokens> needs { std.sys.Fs } fails { AuthError } {
+    let .Some(text) = load(dir, TOKENS_FILE)? else { return .None }
+    let t = std.json.decode<Tokens>(text) catch { std.json.Bad { .. } => fail AuthError.Storage { why: "the saved tokens are damaged; start a new sign-in" } }
+    .Some(t)
+}
+
+/// The sign-in in progress. One that is too old or unreadable counts as none.
+priv fn load_pending(dir: str) -> Option<Pending> needs { std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    let .Some(text) = load(dir, PENDING_FILE)? else { return .None }
+    let p = std.json.decode<Pending>(text) catch { std.json.Bad { .. } => return .None }
+    if now_s() - p.started_at > PENDING_MAX_AGE_S { return .None }
+    .Some(p)
+}
+
+priv fn remove_pending(dir: str) needs { std.sys.Fs } fails { AuthError } {
+    fordpass.store.remove(dir, PENDING_FILE) catch { fordpass.store.StoreError { why } => fail AuthError.Storage { why } }
+}
+
+/// Deletes a sign-in that can't be finished any more, since it holds the PKCE verifier. Call it with
+/// the lock held, or it could delete one that another server just started.
+priv fn clear_stale_pending(dir: str) needs { std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    if load(dir, PENDING_FILE)?.is_some() && load_pending(dir)?.is_none() { remove_pending(dir)? }
+}
+
+priv fn random_text(bytes: u64) -> str needs { std.sys.Random } fails { AuthError } {
+    let raw = std.sys.Random.bytes(bytes) catch { std.os.Errno { .. } => fail AuthError.Unavailable { why: "the system gave no random numbers" } }
+    std.enc.base64_str(raw, .UrlNoPad)
+}
+
+/// PKCE S256 (RFC 7636).
+priv fn challenge(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad) }
+
+/// Starts a sign-in and returns the login URL the user opens.
+pub fn begin(c: fordpass.config.Config) -> str needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { AuthError } {
+    let home = home_of(c)?
+    let p = Pending { region_key: home.key.clone(), verifier: random_text(96)?, state: random_text(32)?, started_at: now_s() }
+    locked(c.data_dir) { => save(c.data_dir, PENDING_FILE, std.json.encode(p))? }?
+    let client = fordpass.regions.CLIENT_ID
+    let login = home.oauth_url("authorize")
+    let query = fordpass.http.form([
+        ("redirect_uri", "${home.scheme}://userauthorized"),
+        ("response_type", "code"),
+        ("max_age", "3600"),
+        ("code_challenge", challenge(p.verifier)),
+        ("code_challenge_method", "S256"),
+        ("scope", " $client openid"),
+        ("client_id", client),
+        ("ui_locales", home.locale.clone()),
+        ("language_code", home.locale),
+        ("ford_application_id", home.app_id),
+        ("country_code", home.country),
+        ("state", p.state),
+    ])
+    "$login?$query"
+}
+
+/// The code in the pasted link, which must carry the `state` of this sign-in.
+priv fn code_from(pasted: str, scheme: str, state: str) -> str fails { AuthError } {
+    let link = pasted.trim()
+    let query = ""
+    for prefix in ["$scheme://userauthorized/?", "$scheme://userauthorized?"] {
+        if link.starts_with(prefix) { query = link[prefix.len()..].clone() }
+    }
+    let code = ""
+    let state_seen = false
+    for part in query.split("#")[0].split("&") {
+        let eq = part.find("=") ?? part.len()
+        let value = ""
+        if eq < part.len() { std.enc.push_percent_decode(mut value, part[eq + 1..]) catch { std.Malformed { .. } => fail bad_link() } }
+        match part[..eq] {
+            "error" => fail AuthError.SignInNeeded { why: "Ford reported that the login failed or was cancelled; start a new sign-in" }
+            "state" => {
+                if value != state { fail AuthError.SignInNeeded { why: "that link belongs to a different sign-in; use the newest login URL" } }
+                state_seen = true
+            }
+            "code" => code = value
+            _ => {}
+        }
+    }
+    if code.is_empty() || !state_seen { fail bad_link() }
+    code
+}
+
+priv fn post(c: fordpass.config.Config, url: str, headers: [(str, str)], body: str) -> fordpass.http.Response needs { fordpass.http.Http } fails { AuthError } {
+    let all: Vec<fordpass.http.Header> = [fordpass.http.Header { name: "User-Agent", value: "okhttp/5.3.2" }]
+    for h in headers { all.push(fordpass.http.Header { name: h.0.clone(), value: h.1.clone() }) }
+    fordpass.http.Http.send(fordpass.http.Request { method: "POST", url: c.url(url), headers: all, body: body.clone() }) catch {
+        fordpass.http.NetError { why } => fail AuthError.Unavailable { why: "cannot reach the sign-in service: $why" }
+    }
+}
+
+priv fn post_form(c: fordpass.config.Config, url: str, fields: [(str, str)]) -> fordpass.http.Response needs { fordpass.http.Http } fails { AuthError } {
+    post(c, url, [("Content-Type", "application/x-www-form-urlencoded")], fordpass.http.form(fields))?
+}
+
+/// Trades `token` (its JSON field name and value) for a Ford access and refresh token.
+priv fn post_cat(c: fordpass.config.Config, home: fordpass.regions.Region, leaf: str, token: (str, str)) -> fordpass.http.Response needs { fordpass.http.Http } fails { AuthError } {
+    let body = "{\"${token.0}\":${std.json.encode<str>(token.1)}}"
+    post(c, "$CAT_URL/$leaf", [("Content-Type", "application/json"), ("Application-Id", home.app_id.clone())], body)?
+}
+
+/// `expires_in` in seconds, which may be missing, text or nonsense.
+priv fn lifetime(body: str) -> i64 {
+    let secs = try {
+        match std.json.Cursor.new(body).opt_field("expires_in")? {
+            .None => DEFAULT_LIFETIME_S.to_f64(),
+            .Some(v) => if v.kind()? is .Str { std.num.parse_i64(v.as_str()?)?.to_f64() } else { v.as_f64()? }
+        }
+    } catch { std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } => DEFAULT_LIFETIME_S.to_f64() }
+    if secs >= MAX_LIFETIME_S.to_f64() { MAX_LIFETIME_S } else if secs > 0.0 { secs.to_i64() } else { 0 }
+}
+
+/// `.None` when the answer holds no access token.
+priv fn grant_from(body: str) -> Option<Grant> needs { std.sys.Clock } {
+    let (access, refresh) = try {
+        let top = std.json.Cursor.new(body)
+        (top.str_or("access_token", "")?, top.str_or("refresh_token", "")?)
+    } catch { std.json.Bad { .. } => return .None }
+    if access.is_empty() { return .None }
+    .Some(Grant { access, refresh, expires_at: now_s() + lifetime(body) })
+}
+
+/// Ford's `errorCode`, sent as a number or as text. Anything long is not an error code.
+priv fn error_code(body: str) -> Option<u64> {
+    let code = try {
+        let .Some(v) = std.json.Cursor.new(body).opt_field("errorCode")? else { return .None }
+        if v.kind()? is .Str { std.num.parse_u64(v.as_str()?)? } else { v.as_u64()? }
+    } catch { std.json.Bad { .. } | std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if code < 100000 { .Some(code) } else { .None }
+}
+
+/// The only description of a failed answer that may reach an error.
+priv fn failure(r: fordpass.http.Response) -> str {
+    if error_code(r.body) is .Some(code) { "HTTP ${r.status}, Ford error $code" } else { "HTTP ${r.status}" }
+}
+
+/// Whether Ford says the refresh token itself is dead, rather than that something went wrong.
+priv fn is_dead_token(body: str) -> bool {
+    if error_code(body) == .Some(460) { return true }
+    let message = std.json.Cursor.new(body).str_or("message", "") catch { std.json.Bad { .. } => return false }
+    let low = std.text.ascii_lower_str(message)
+    low.contains("invalid") || low.contains("expired token")
+}
+
+/// Finishes a sign-in with the `fordapp://userauthorized/?code=...` link the user pasted.
+pub fn complete(c: fordpass.config.Config, pasted: str) needs { fordpass.http.Http, std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    let home = home_of(c)?
+    locked(c.data_dir) { =>
+        clear_stale_pending(c.data_dir)?
+        let .Some(p) = load_pending(c.data_dir)? else { fail AuthError.SignInNeeded { why: "no sign-in is in progress, or it is over an hour old; start a new sign-in" } }
+        if p.region_key != home.key { fail AuthError.SignInNeeded { why: "the region changed after the sign-in began; start a new sign-in" } }
+        let code = code_from(pasted, home.scheme, p.state)?
+        let b2c = redeem_code(c, home, code, p.verifier) catch {
+            // Ford refused the code for good, so the saved verifier has no more use either.
+            AuthError.SignInNeeded { why } => {
+                remove_pending(c.data_dir)?
+                fail AuthError.SignInNeeded { why: why.clone() }
+            }
+            _ => ?
+        }
+        // The code works only once, so from here on a failure can't be fixed by pasting it again, and
+        // the verifier has no more use.
+        remove_pending(c.data_dir)?
+        let t = first_tokens(c, home, b2c) catch {
+            AuthError.Unavailable { why } => fail AuthError.SignInNeeded { why: "$why; the link is used up, so start a new sign-in" }
+            _ => ?
+        }
+        save(c.data_dir, TOKENS_FILE, std.json.encode(t))?
+        renew_autonomic(c, mut t) catch {
+            AuthError.Unavailable { why } => fail AuthError.Unavailable { why: "signed in, but $why; don't paste the link again, just retry later" }
+            _ => ?
+        }
+    }?
+}
+
+priv fn redeem_code(c: fordpass.config.Config, home: fordpass.regions.Region, code: str, verifier: str) -> str needs { fordpass.http.Http, std.sys.Clock } fails { AuthError } {
+    let client = fordpass.regions.CLIENT_ID
+    let r = post_form(c, home.oauth_url("token"), [
+        ("scope", "$client openid"),
+        ("client_id", client),
+        ("redirect_uri", "${home.scheme}://userauthorized"),
+        ("grant_type", "authorization_code"),
+        ("resource", ""),
+        ("code", code.clone()),
+        ("code_verifier", verifier.clone()),
+    ])?
+    // Ford does not always send 200 with a good answer, so only the body decides.
+    if grant_from(r.body) is .Some(g) { return g.access.clone() }
+    if r.status == 400 || r.status == 401 { fail AuthError.SignInNeeded { why: "Ford refused the login code (${failure(r)}); start a new sign-in" } }
+    fail AuthError.Unavailable { why: "the login service gave no token (${failure(r)})" }
+}
+
+priv fn first_tokens(c: fordpass.config.Config, home: fordpass.regions.Region, b2c: str) -> Tokens needs { fordpass.http.Http, std.sys.Clock } fails { AuthError } {
+    let r = post_cat(c, home, "cat-with-b2c-access-token", ("idpToken", b2c.clone()))?
+    if grant_from(r.body) is .Some(g) && !g.refresh.is_empty() {
+        return Tokens { region_key: home.key.clone(), ford: g.access.clone(), ford_refresh: g.refresh.clone(), ford_expires_at: g.expires_at }
+    }
+    fail AuthError.Unavailable { why: "Ford gave no token (${failure(r)})" }
+}
+
+/// Usable tokens, refreshed first when they are about to expire. `force` refreshes them regardless,
+/// for when Ford answered 401 to a token that looked valid.
+pub fn session(c: fordpass.config.Config, force: bool) -> Session needs { fordpass.http.Http, std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    let home = home_of(c)?
+    locked(c.data_dir) { =>
+        clear_stale_pending(c.data_dir)?
+        let .Some(t) = load_tokens(c.data_dir)? else { fail signed_out() }
+        if t.region_key != home.key { fail AuthError.SignInNeeded { why: "the saved sign-in is for another region; start a new sign-in" } }
+        if t.ended { fail session_ended() }
+        if force || expires_soon(t.ford_expires_at) { renew_ford(c, home, mut t)? }
+        if t.autonomic.is_empty() || expires_soon(t.autonomic_expires_at) { renew_autonomic(c, mut t)? }
+        Session { ford: t.ford.clone(), autonomic: t.autonomic.clone() }
+    }?
+}
+
+priv fn expires_soon(at: i64) -> bool needs { std.sys.Clock } { at - now_s() <= EXPIRY_MARGIN_S }
+
+/// Saves the new tokens before returning: Ford replaces the refresh token each time, so losing the
+/// new one would end the session.
+priv fn renew_ford(c: fordpass.config.Config, home: fordpass.regions.Region, mut t: Tokens) needs { fordpass.http.Http, std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    let r = post_cat(c, home, "cat-with-refresh-token", ("refresh_token", t.ford_refresh.clone()))?
+    if r.status == 400 || r.status == 401 {
+        t.rejections += 1
+        t.ended = t.rejections >= MAX_REJECTIONS || is_dead_token(r.body)
+        save(c.data_dir, TOKENS_FILE, std.json.encode(t))?
+        if t.ended { fail session_ended() }
+        fail AuthError.Unavailable { why: "Ford refused to refresh the session (${failure(r)})" }
+    }
+    let g: Option<Grant> = if r.status == 200 { grant_from(r.body) } else { .None }
+    let .Some(g) = g else { fail AuthError.Unavailable { why: "Ford did not refresh the session (${failure(r)})" } }
+    t.ford = g.access.clone()
+    if !g.refresh.is_empty() { t.ford_refresh = g.refresh.clone() }
+    t.ford_expires_at = g.expires_at
+    t.autonomic = ""
+    t.autonomic_expires_at = 0
+    t.rejections = 0
+    save(c.data_dir, TOKENS_FILE, std.json.encode(t))?
+}
+
+/// Every kind of failure is counted on disk, so an agent that keeps calling can't send the token over
+/// and over, not even across restarts.
+priv fn renew_autonomic(c: fordpass.config.Config, mut t: Tokens) needs { fordpass.http.Http, std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    if now_s() < t.autonomic_retry_at {
+        fail AuthError.Unavailable { why: "the vehicle service failed $MAX_FAILURES times in a row, so it is left alone for a few minutes" }
+    }
+    let r = request_autonomic(c, t) catch { e => {
+        count_failure(c, mut t)?
+        fail e
+    } }
+    if r.status == 200 && grant_from(r.body) is .Some(g) {
+        t.autonomic = g.access.clone()
+        t.autonomic_expires_at = g.expires_at
+        t.autonomic_rejections = 0
+        t.autonomic_failures = 0
+        t.autonomic_retry_at = 0
+        save(c.data_dir, TOKENS_FILE, std.json.encode(t))?
+        return
+    }
+    if r.status == 400 || r.status == 401 {
+        t.autonomic_rejections += 1
+        t.ended = t.autonomic_rejections >= MAX_REJECTIONS
+        save(c.data_dir, TOKENS_FILE, std.json.encode(t))?
+        if t.ended { fail session_ended() }
+    } else {
+        count_failure(c, mut t)?
+    }
+    fail AuthError.Unavailable { why: "the vehicle service gave no token (HTTP ${r.status})" }
+}
+
+priv fn count_failure(c: fordpass.config.Config, mut t: Tokens) needs { std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    t.autonomic_failures += 1
+    if t.autonomic_failures >= MAX_FAILURES { t.autonomic_retry_at = now_s() + FAILURE_PAUSE_S }
+    save(c.data_dir, TOKENS_FILE, std.json.encode(t))?
+}
+
+priv fn request_autonomic(c: fordpass.config.Config, t: Tokens) -> fordpass.http.Response needs { fordpass.http.Http } fails { AuthError } {
+    post_form(c, AUTONOMIC_URL, [
+        ("subject_token", t.ford_refresh.clone()),
+        ("subject_issuer", "fordpass"),
+        ("client_id", "fordpass-prod"),
+        ("grant_type", "urn:ietf:params:oauth:grant-type:token-exchange"),
+        ("subject_token_type", "urn:ietf:params:oauth:token-type:jwt"),
+    ])?
+}
+
+/// Uses only local files, so it says nothing about whether Ford would still accept the tokens.
+pub fn status(c: fordpass.config.Config) -> Status needs { std.sys.Fs, std.sys.Clock } fails { AuthError } {
+    let pending = load_pending(c.data_dir)?.is_some()
+    if !pending && load(c.data_dir, PENDING_FILE)?.is_some() { locked(c.data_dir) { => clear_stale_pending(c.data_dir)? }? }
+    let expires: Option<i64> = match load_tokens(c.data_dir)? {
+        .Some(t) if !t.ended && t.region_key == c.region_key => .Some(t.ford_expires_at),
+        _ => .None
+    }
+    Status { signed_in: expires.is_some(), region_key: c.region_key.clone(), access_expires_at: expires ?? 0, sign_in_pending: pending }
+}

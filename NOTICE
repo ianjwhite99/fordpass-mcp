@@ -1,0 +1,15 @@
+FordPass MCP server
+
+The FordPass and Autonomic protocol details in this project (endpoints, client and application IDs,
+the region table, request bodies, token exchange steps, websocket merge rules and command result
+states) are derived from ha-fordpass:
+
+  https://github.com/marq24/ha-fordpass
+  commit 84fdd76c37cf4d860c77dbd0328d48ca7dfa27a5
+  Copyright 2025 Matthias Marquardt
+  Licensed under the Apache License, Version 2.0 (see LICENSE)
+
+They were rewritten in Blood and changed. ha-fordpass does not endorse this project.
+
+This project is not affiliated with, endorsed by or supported by Ford Motor Company or Autonomic.
+Ford, FordPass and Lincoln are trademarks of Ford Motor Company.

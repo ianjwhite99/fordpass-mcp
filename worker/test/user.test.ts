@@ -168,11 +168,14 @@ it("invites work once and for 7 days", async () => {
   const r = new Registry(fakeState("registry") as unknown as DurableObjectState, env);
   const code = await r.createInvite("Ann");
   expect(await r.redeem("fpi_wrong", "u0")).toBe(false);
-  expect(await Promise.all([r.redeem(code, "u1"), r.redeem(code, "u2")])).toEqual([true, false]);
+  // Each call hashes the code first, so either one can get to the invite first.
+  const [first, second] = await Promise.all([r.redeem(code, "u1"), r.redeem(code, "u2")]);
+  expect([first, second].filter(Boolean)).toHaveLength(1);
+  const winner = first ? "u1" : "u2";
   const old = await r.createInvite("Ben");
   later(7 * 86_400);
   expect(await r.redeem(old, "u3")).toBe(false);
-  expect(r.overview()).toMatchObject({ invites: [], members: [{ userId: "u1", note: "Ann" }] });
+  expect(r.overview()).toMatchObject({ invites: [], members: [{ userId: winner, note: "Ann" }] });
 });
 
 it("the owner's key and sessions are checked, and tries are counted", async () => {

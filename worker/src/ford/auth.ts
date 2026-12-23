@@ -4,7 +4,7 @@
  * Errors carry only fixed text, HTTP status numbers and Ford's numeric error code. Ford's own
  * messages are never passed on, because they can quote a token or a code.
  */
-import { randomText, sha256 } from "../crypto";
+import { randomText, sameText, sha256 } from "../crypto";
 import { form, type Net, NetError, type NetResponse } from "./net";
 import { CLIENT_ID, findRegion, oauthUrl, type Region } from "./regions";
 
@@ -125,7 +125,7 @@ export function codeFrom(pasted: string, scheme: string, state: string): string 
     }
     if (name === "error") throw signIn("Ford reported that the login failed or was cancelled; start again");
     if (name === "state") {
-      if (value !== state) throw signIn("that link belongs to a different sign-in; use the newest login link");
+      if (!sameText(value, state)) throw signIn("that link belongs to a different sign-in; use the newest login link");
       stateSeen = true;
     }
     if (name === "code") code = value;
@@ -208,11 +208,14 @@ export class FordAuth {
   ) {}
 
   /**
-   * Finishes a sign-in with the `fordapp://userauthorized/?code=...` link the user pasted. `spend`
-   * deletes the pending sign-in: it is called as soon as the code can't be used again.
+   * Finishes a sign-in with the `fordapp://userauthorized/?code=...` link the user pasted. `load`
+   * gets the pending sign-in once no other call is using the tokens. `spend` deletes it: it is called
+   * as soon as the code can't be used again.
    */
-  finish(p: Pending, pasted: string, spend: () => void): Promise<void> {
+  finish<P extends Pending>(load: () => Promise<P | null>, pasted: string, spend: (p: P) => void): Promise<void> {
     return this.lock.run(async () => {
+      const p = await load();
+      if (!p) throw signIn("no sign-in is in progress in this browser, or it is over an hour old; start again");
       const home = findRegion(p.region);
       if (!home || this.now() - p.startedAt > PENDING_MAX_AGE_S) throw signIn("this sign-in is over an hour old; start again");
       const code = codeFrom(pasted, home.scheme, p.state);
@@ -220,10 +223,10 @@ export class FordAuth {
       try {
         idp = await this.redeemCode(home, code, p.verifier);
       } catch (e) {
-        if (e instanceof FordError && e.kind === "sign_in") spend();
+        if (e instanceof FordError && e.kind === "sign_in") spend(p);
         throw e;
       }
-      spend();
+      spend(p);
       let tokens: Tokens;
       try {
         tokens = await this.firstTokens(home, idp);

@@ -1,6 +1,7 @@
 /** The website: joining, connecting Ford, consent for agents, approvals and settings. */
 import { AuthorizationError, CimdFetchError } from "@cloudflare/workers-oauth-provider";
-import { sha256 } from "./crypto";
+import { readBody } from "./body";
+import { sameText, sha256 } from "./crypto";
 import { type AgentProps, type Env, takeLimits, userStub } from "./env";
 import { findRegion, REGIONS } from "./ford/regions";
 import { Html, html, page, redirect, STYLE } from "./html";
@@ -38,8 +39,8 @@ const csrfOf = (secret: string): Promise<string> => sha256(`csrf/${secret}`);
 const hidden = (name: string, value: string): Html => html`<input type="hidden" name="${name}" value="${value}">`;
 const error = (text: string | null): Html | null => (text ? html`<p class="error" role="alert">${text}</p>` : null);
 
-/** Where to go on after signing in: only to pages that an agent or a link sends people to. */
-const safeNext = (next: string): string => (/^\/(authorize\?|requests\/[\w-]+$)/.test(next) ? next : "/");
+/** Where to go on after signing in: only to pages that an agent or a link sends people to, in printable ASCII. */
+const safeNext = (next: string): string => (/^\/(authorize\?[!-~]*|requests\/[\w-]+)$/.test(next) ? next : "/");
 
 function ago(at: number): string {
   const s = Math.max(0, Math.floor(Date.now() / 1000) - at);
@@ -72,9 +73,14 @@ export async function handleWeb(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
   // Browsers send Origin with every form, so this alone stops other sites, sibling subdomains included.
   if (request.headers.get("Origin") !== env.PUBLIC_ORIGIN) return messagePage("That didn't come from this site", "Go back and try again.", 403);
-  if (Number(request.headers.get("Content-Length") ?? Infinity) > MAX_FORM) return new Response(null, { status: 413 });
+  const body = await readBody(request, MAX_FORM);
+  if (body === null) return new Response(null, { status: 413 });
   const form: Form = new Map();
-  for (const [name, value] of new URLSearchParams(await request.text())) form.set(name, [...(form.get(name) ?? []), value]);
+  for (const [name, value] of new URLSearchParams(body)) {
+    const values = form.get(name);
+    if (values) values.push(value);
+    else form.set(name, [value]);
+  }
   return post(request, url, env, form);
 }
 
@@ -279,7 +285,7 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
   if (path === "/login") return login(request, env, form);
   if (path === "/join") return join(request, env, form);
   const v = await visitor(request, env);
-  if (!v || field(form, "csrf") !== v.csrf) return messagePage("You were signed out", "Sign in and try again. Nothing was changed.", 403);
+  if (!v || !sameText(field(form, "csrf"), v.csrf)) return messagePage("You were signed out", "Sign in and try again. Nothing was changed.", 403);
   const { user, secret } = v;
   const next = safeNext(field(form, "next"));
   const fordUrl = next === "/" ? "/ford" : `/ford?next=${encodeURIComponent(next)}`;
@@ -407,8 +413,12 @@ async function consentAnswer(request: Request, env: Env, v: Visitor, form: Form)
 const clientName = (name: string): string => name.replace(/[\p{C}\p{Z}]+/gu, " ").trim().slice(0, 60) || "An unnamed app";
 
 function consentProblem(e: unknown): Response {
-  if (e instanceof AuthorizationError && e.redirectTo) return redirect(e.redirectTo);
-  if (e instanceof AuthorizationError) return messagePage("This app can't connect", `${e.description} Start again from the app.`, 400);
+  if (e instanceof AuthorizationError) {
+    // Never on to `redirectTo`: anyone can register an app, so a link to this site could lead anywhere.
+    // Errors that have one can also quote the link, so their text isn't shown.
+    const why = e.redirectTo ? `It asked in a way that this site doesn't support (${e.code}).` : e.description;
+    return messagePage("This app can't connect", `${why} Start again from the app.`, 400);
+  }
   if (e instanceof CimdFetchError) return messagePage("This app can't connect", "Its identity could not be checked. Try again later.", 400);
   throw e;
 }

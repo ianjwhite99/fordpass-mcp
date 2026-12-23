@@ -29,11 +29,24 @@ export const LIMITS = {
     { key: `register/day/${from}`, max: 50, windowS: DAY_S },
     { key: "register", max: 200, windowS: DAY_S },
   ],
-  token: (from: string): Limit[] => [{ key: `token/${from}`, max: 300, windowS: 600 }],
-  /** One connection's renewals. Each costs KV writes, and a normal agent needs about 6 a day. */
-  grant: (grant: string): Limit[] => [{ key: `grant/${grant}`, max: 40, windowS: DAY_S }],
-  /** Every consent page costs a KV write. */
-  consent: (userId: string): Limit[] => [{ key: `consent/${userId}`, max: 20, windowS: HOUR_S }],
+  /**
+   * `grant` is the existing connection that the request is about, or null. A normal agent renews its
+   * access about 6 times a day. Requests about no connection have a total of their own, so a stranger
+   * who uses it up doesn't stop connected agents.
+   */
+  token: (from: string, grant: string | null): Limit[] => [
+    { key: `token/${from}`, max: 300, windowS: 600 },
+    { key: `token/day/${from}`, max: 600, windowS: DAY_S },
+    ...(grant
+      ? [{ key: `grant/${grant}`, max: 40, windowS: DAY_S }, { key: "token/connected", max: 2000, windowS: DAY_S }]
+      : [{ key: "token/unknown", max: 2000, windowS: DAY_S }]),
+  ],
+  /** Every consent page costs a KV write, and the free plan has 1,000 a day for everything. */
+  consent: (userId: string): Limit[] => [
+    { key: `consent/hour/${userId}`, max: 20, windowS: HOUR_S },
+    { key: `consent/day/${userId}`, max: 40, windowS: DAY_S },
+    { key: "consent", max: 200, windowS: DAY_S },
+  ],
 };
 
 /** The sender's address, or its /64 for IPv6, where one customer has at least that many addresses. */
@@ -62,14 +75,14 @@ export class Limiter extends DurableObject<Env> {
   /** Counts one use against all the limits and returns 0, or counts nothing and returns the seconds to wait. */
   take(limits: Limit[]): number {
     const now = Math.floor(Date.now() / 1000);
-    this.sql.exec("DELETE FROM hits WHERE resets_at <= ?", now);
     let wait = 0;
     for (const { key, max } of limits) {
-      const row = this.sql.exec<{ count: number; resets_at: number }>("SELECT count, resets_at FROM hits WHERE key = ?", key).toArray()[0];
+      const row = this.sql.exec<{ count: number; resets_at: number }>("SELECT count, resets_at FROM hits WHERE key = ? AND resets_at > ?", key, now).toArray()[0];
       if (row && row.count >= max) wait = Math.max(wait, row.resets_at - now);
     }
-    // Nothing is written once a limit is reached, so a flood can't use up the free plan's writes.
+    // Nothing is written or deleted once a limit is reached, so a flood can't use up the free plan's writes.
     if (wait > 0) return wait;
+    this.sql.exec("DELETE FROM hits WHERE resets_at <= ?", now);
     for (const { key, windowS } of limits) {
       this.sql.exec("INSERT INTO hits (key, count, resets_at) VALUES (?, 1, ?) ON CONFLICT (key) DO UPDATE SET count = count + 1", key, now + windowS);
     }

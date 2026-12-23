@@ -19,6 +19,15 @@ export async function sha256(text: string): Promise<string> {
   return base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", utf8.encode(text))));
 }
 
+/** Whether two secrets or hashes are equal. The time it takes tells nothing but their length. */
+export function sameText(a: string, b: string): boolean {
+  const x = utf8.encode(a);
+  const y = utf8.encode(b);
+  let difference = x.length ^ y.length;
+  for (let i = 0; i < x.length; i++) difference |= x[i]! ^ (y[i] ?? 0);
+  return difference === 0;
+}
+
 /**
  * AES-256-GCM under a key derived for one user and one purpose. A sealed value moved to another user
  * or purpose does not open. `key` is any long random text: HKDF makes the real keys from it.

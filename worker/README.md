@@ -113,12 +113,15 @@ What is stored besides the tokens: vehicle names and VINs, connected agents, and
 | New accounts | 5 an hour and 10 a day per network, 100 a day in total |
 | Signing in with an account key | 20 tries in 15 minutes per network |
 | New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
-| Pages that ask whether to connect an agent | 20 an hour per user |
-| Token requests | 300 in 10 minutes per network, 40 a day per connected agent |
+| Pages that ask whether to connect an agent | 20 an hour and 40 a day per user, 200 a day in total |
+| Token requests | 300 in 10 minutes and 600 a day per network, 40 a day per connected agent |
+| Token requests in total | 2,000 a day for connected agents, and 2,000 a day for all others |
 
 A network is one IPv4 address, or one IPv6 /64. Past a limit, the server answers with status 429 and says when to try again. The numbers are in `src/limits.ts`.
 
-Someone with many addresses could use up a day's new accounts or registrations, so that nobody new can join or connect an agent that day. Agents already connected keep working.
+Someone with many addresses could use up a day's new accounts, registrations or token requests for unknown agents, so that nobody new can join or connect an agent that day. Agents already connected keep working, because their token requests are counted apart. A request that is refused for its limit is not counted and writes nothing.
+
+Requests are also limited in size: 64 KB for `/mcp` and the website's forms, and 16 KB for registrations and token requests. Anything longer gets status 413.
 
 The free plan also allows only 1,000 KV writes a day in total. Connecting an agent takes a few, and one that is in use all day takes about 12 to renew its access, so expect trouble at about 80 such agents. The paid plan has no daily limit. The free plan's limit of 10 ms of CPU time a request hasn't been checked on Cloudflare.
 
@@ -144,6 +147,6 @@ None of them contacts Ford or needs a Cloudflare account.
 | `src/index.ts`, `src/env.ts` | Entry point, OAuth setup, settings check |
 | `src/mcp.ts`, `src/tools.ts` | MCP protocol and tool list |
 | `src/user.ts` | One user's account, agents, command requests and tokens |
-| `src/limits.ts` | Rate limits for what anyone can reach |
+| `src/limits.ts`, `src/body.ts` | Rate and size limits for what anyone can reach |
 | `src/web.ts`, `src/html.ts` | The website |
 | `src/ford/` | Ford's sign-in and vehicle API, ported from `../src` |

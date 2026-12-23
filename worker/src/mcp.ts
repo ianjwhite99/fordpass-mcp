@@ -2,6 +2,7 @@
  * The Model Context Protocol over streamable HTTP, without sessions: `initialize`, `ping`,
  * `tools/list` and `tools/call`, each answered with one JSON object.
  */
+import { readBody } from "./body";
 import { type Tool, toolJson } from "./tools";
 
 /** Handshake-based protocol versions, newest first. The parts used here are the same in all of them. */
@@ -57,11 +58,9 @@ function readArgs(tool: Tool, given: unknown): Record<string, string> | Reply {
 const isReply = (v: Record<string, string> | Reply): v is Reply => typeof (v as Reply).isError === "boolean";
 
 /** The result of one request, or null when the user has disconnected the agent. */
-async function dispatch(agent: Agent, method: string, params: Record<string, unknown>): Promise<object | null> {
+async function dispatch(agent: Agent, tools: Tool[], method: string, params: Record<string, unknown>): Promise<object | null> {
   if (method === "ping") return {};
   if (method !== "initialize" && method !== "tools/list" && method !== "tools/call") throw new RpcError(-32601, "method not found");
-  const tools = await agent.tools();
-  if (!tools) return null;
   if (method === "initialize") {
     const asked = params["protocolVersion"];
     if (typeof asked !== "string") throw new RpcError(-32602, "protocolVersion is missing");
@@ -84,16 +83,20 @@ async function dispatch(agent: Agent, method: string, params: Record<string, unk
 export async function handleMcp(request: Request, agent: Agent): Promise<Response | null> {
   // There is nothing to stream and there are no sessions to end.
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  // Before anything else, so that a disconnected agent doesn't even get an answer to `ping`.
+  const tools = await agent.tools();
+  if (!tools) return null;
   // An empty 400 tells a client that tried a version without `initialize` to fall back to it.
   const version = request.headers.get("MCP-Protocol-Version");
   if (version !== null && !VERSIONS.includes(version)) return new Response(null, { status: 400 });
 
   const answer = (id: unknown, body: object, status = 200) =>
     Response.json({ jsonrpc: "2.0", id, ...body }, { status, headers: { "Cache-Control": "no-store" } });
-  const text = await request.text();
+  const text = await readBody(request, MAX_BODY);
+  if (text === null) return answer(null, { error: { code: -32600, message: "the request is too large" } }, 413);
   let message: unknown;
   try {
-    message = text.length > MAX_BODY ? undefined : JSON.parse(text);
+    message = JSON.parse(text);
   } catch {
     return answer(null, { error: { code: -32700, message: "parse error" } }, 400);
   }
@@ -103,7 +106,7 @@ export async function handleMcp(request: Request, agent: Agent): Promise<Respons
   if (id === undefined || typeof method !== "string") return new Response(null, { status: 202 });
   if (typeof id !== "string" && typeof id !== "number") return answer(null, { error: { code: -32600, message: "invalid request" } }, 400);
   try {
-    const result = await dispatch(agent, method, isObject(message["params"]) ? message["params"] : {});
+    const result = await dispatch(agent, tools, method, isObject(message["params"]) ? message["params"] : {});
     return result && answer(id, { result });
   } catch (e) {
     if (e instanceof RpcError) return answer(id, { error: { code: e.code, message: e.message } });

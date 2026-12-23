@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { randomText, sha256, Vault } from "./crypto";
+import { randomText, sameText, sha256, Vault } from "./crypto";
 import type { Env } from "./env";
 import { type Command, FordApi, isVin, type Vehicle } from "./ford/api";
 import { begin, FordAuth, FordError, Mutex, type Pending, PENDING_MAX_AGE_S, type Tokens } from "./ford/auth";
@@ -153,7 +153,7 @@ export class User extends DurableObject<Env> {
   /** Returns a session secret, or null when the key is wrong. */
   async login(keySecret: string): Promise<string | null> {
     const hash = await sha256(keySecret);
-    if (!this.exists() || this.row().key_hash !== hash) return null;
+    if (!this.exists() || !sameText(this.row().key_hash, hash)) return null;
     const secret = randomText(32);
     const sessionHash = await sha256(secret);
     this.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", nowS());
@@ -164,6 +164,7 @@ export class User extends DurableObject<Env> {
   /** The hash of a valid session secret. Throws for any other, since the caller checks `hasSession` first. */
   private async session(secret: string): Promise<string> {
     const hash = await sha256(secret);
+    // How long the lookup takes can tell only about the hash, which is no help in finding the secret.
     const valid = this.exists() && this.sql.exec("SELECT 1 FROM sessions WHERE hash = ? AND expires_at > ?", hash, nowS()).toArray().length > 0;
     if (!valid) throw new Error("no such session");
     return hash;
@@ -226,17 +227,19 @@ export class User extends DurableObject<Env> {
     }
   }
 
-  private async pending(session: string): Promise<Pending | null> {
+  /** The sign-in that this session started, with `sealed` as it is stored. */
+  private async pending(session: string): Promise<(Pending & { sealed: string }) | null> {
     const { ford_pending, pending_session } = this.row();
-    if (!ford_pending || pending_session !== session) return null;
+    if (!ford_pending || !pending_session || !sameText(pending_session, session)) return null;
     const p = await this.vault.open<Pending>("pending", ford_pending);
-    if (p && nowS() - p.startedAt <= PENDING_MAX_AGE_S) return p;
-    this.dropPending();
+    if (p && nowS() - p.startedAt <= PENDING_MAX_AGE_S) return { ...p, sealed: ford_pending };
+    this.dropPending(ford_pending);
     return null;
   }
 
-  private dropPending(): void {
-    this.sql.exec("UPDATE account SET ford_pending = NULL, pending_session = NULL");
+  /** Leaves a sign-in alone that was started after the one in `sealed`. */
+  private dropPending(sealed: string): void {
+    this.sql.exec("UPDATE account SET ford_pending = NULL, pending_session = NULL WHERE ford_pending = ?", sealed);
   }
 
   /** The login link of the sign-in this browser started, or null. */
@@ -249,10 +252,10 @@ export class User extends DurableObject<Env> {
   async fordFinish(secret: string, link: string): Promise<string | null> {
     const session = await this.session(secret);
     if (!this.allow("sign_in", SIGN_INS_AN_HOUR, 3600)) return "Too many sign-ins in an hour. Try again later.";
-    const p = await this.pending(session);
-    if (!p) return "No sign-in is in progress in this browser, or it is over an hour old. Start again.";
     try {
-      await this.auth.finish(p, link, () => this.dropPending());
+      // Loaded only when it is this call's turn. Until then, another call may use up the sign-in, or the user may sign out.
+      const load = async () => ((await this.hasSession(secret)) ? this.pending(session) : null);
+      await this.auth.finish(load, link, (p) => this.dropPending(p.sealed));
       this.sql.exec("DELETE FROM vehicles");
       return null;
     } catch (e) {
@@ -264,8 +267,7 @@ export class User extends DurableObject<Env> {
   async fordDisconnect(secret: string): Promise<void> {
     await this.session(secret);
     await this.fordLock.run(async () => {
-      this.dropPending();
-      this.sql.exec("UPDATE account SET ford_tokens = NULL, ford_region = '', ford_ended = 0");
+      this.sql.exec("UPDATE account SET ford_pending = NULL, pending_session = NULL, ford_tokens = NULL, ford_region = '', ford_ended = 0");
       this.sql.exec("DELETE FROM vehicles");
     });
   }

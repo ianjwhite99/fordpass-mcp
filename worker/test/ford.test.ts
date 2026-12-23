@@ -65,7 +65,7 @@ describe("sign-in", () => {
     const p = await begin("usa", NOW);
     const link = `fordapp://userauthorized/?code=SECRETcode&state=${p.state}`;
     let spent = 0;
-    const finish = () => auth.finish(p, link, () => void (spent += 1));
+    const finish = () => auth.finish(async () => p, link, () => void (spent += 1));
     net.on("oauth2/v2.0/token", new NetError("timed out"));
     expect(await why(finish())).toBe("unavailable: cannot reach the sign-in service: timed out");
     expect(spent).toBe(0);

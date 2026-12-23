@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sameText } from "../src/crypto";
 import { configProblem, type Env } from "../src/env";
-import { FetchNet } from "../src/ford/net";
+import { FetchNet, NetError } from "../src/ford/net";
 import { html } from "../src/html";
 import { Limiter, networkOf } from "../src/limits";
 import { User } from "../src/user";
@@ -139,6 +140,72 @@ it("a Ford sign-in can be finished only in the browser that started it", async (
   expect(await user.fordFinish(other, "fordapp://userauthorized/?code=c&state=s")).toMatch(/No sign-in is in progress in this browser/);
   later(3601);
   expect(await user.fordPending(session)).toBeNull();
+});
+
+/** Starts a sign-in and returns the link that Ford would end at. */
+async function startSignIn(): Promise<string> {
+  expect(await user.fordStart(session, "usa")).toBeNull();
+  const { url } = (await user.fordPending(session))!;
+  return `fordapp://userauthorized/?code=c&state=${new URL(url).searchParams.get("state")}`;
+}
+
+/** Holds back Ford's answers until `release` is called. `reached` resolves at the first request. */
+function holdFord() {
+  let release!: () => void;
+  let arrive!: () => void;
+  const held = new Promise<void>((r) => (release = r));
+  const reached = new Promise<void>((r) => (arrive = r));
+  vi.spyOn(FetchNet.prototype, "send").mockImplementation(async (r) => {
+    arrive();
+    await held;
+    return net.send(r);
+  });
+  return { release, reached };
+}
+
+it("a sign-in that ends late leaves a newer one alone", async () => {
+  for (const answer of [[200, { access_token: "SECRETidp" }], [400, {}]] as [number, unknown][]) {
+    net.on("oauth2/v2.0/token", answer);
+    const old = await startSignIn();
+    const ford = holdFord();
+    const finishing = user.fordFinish(session, old);
+    await ford.reached;
+    const newer = await startSignIn();
+    ford.release();
+    await finishing;
+    net.on("oauth2/v2.0/token", [200, { access_token: "SECRETidp" }]);
+    expect(await user.fordFinish(session, newer)).toBeNull();
+    expect(await user.fordPending(session)).toBeNull();
+  }
+});
+
+it("a sign-in is checked when its turn comes, not before", async () => {
+  // The same link twice at once: the second must not send the code again.
+  const link = await startSignIn();
+  const before = net.count("oauth2/v2.0/token");
+  // Either may come first, because each hashes its session secret before it waits.
+  const both = await Promise.all([user.fordFinish(session, link), user.fordFinish(session, link)]);
+  expect(both).toContain(null);
+  expect(both.find((r) => r !== null)).toMatch(/No sign-in is in progress in this browser/);
+  expect(net.count("oauth2/v2.0/token")).toBe(before + 1);
+
+  // Signed out while waiting for its turn, behind a try that failed but left the link usable.
+  const again = await startSignIn();
+  net.on("oauth2/v2.0/token", new NetError("timed out"), [200, { access_token: "SECRETidp" }]);
+  const ford = holdFord();
+  const running = user.fordFinish(session, again);
+  await ford.reached;
+  const waiting = user.fordFinish(session, again);
+  await user.logout(session);
+  ford.release();
+  expect(await running).toMatch(/timed out/);
+  expect(await waiting).toMatch(/No sign-in is in progress/);
+  expect(net.count("oauth2/v2.0/token")).toBe(before + 2);
+});
+
+it("secrets are compared in full", () => {
+  expect(sameText("abc", "abc")).toBe(true);
+  for (const [a, b] of [["abc", "abd"], ["abc", "xbc"], ["abc", "ab"], ["ab", "abc"], ["", "a"], ["a", ""]] as const) expect(sameText(a, b)).toBe(false);
 });
 
 it("every website method refuses a session that is wrong, old or signed out", async () => {

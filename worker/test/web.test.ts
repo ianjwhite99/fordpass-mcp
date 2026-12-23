@@ -15,6 +15,7 @@ let env: Env;
 let kv: ReturnType<typeof fakeKv>;
 let users: Map<string, User>;
 let limiterUses: number;
+let limiterState: ReturnType<typeof fakeState>;
 let ip: string;
 
 const send = (settings: Env, path: string, init?: RequestInit): Promise<Response> =>
@@ -34,7 +35,8 @@ beforeEach(() => {
   limiterUses = 0;
   kv = fakeKv();
   users = new Map();
-  const limiter = new Limiter(fakeState("limits") as unknown as DurableObjectState, env);
+  limiterState = fakeState("limits");
+  const limiter = new Limiter(limiterState as unknown as DurableObjectState, env);
   env = {
     PUBLIC_ORIGIN: ORIGIN, TOKEN_KEY: "Any long random text! From a password manager", OAUTH_KV: kv,
     LIMITER: { getByName: () => (limiterUses++, limiter) },
@@ -58,6 +60,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
+
+/** Rows the limiter has written or deleted so far. */
+const limiterWrites = () => (limiterState.storage.sql.exec("SELECT total_changes() AS n").one() as { n: number }).n;
+
+/** A body of `size` bytes that arrives in pieces of 1 KB, without a true Content-Length. `sent` counts what was read of it. */
+function chunked(size: number, start = "") {
+  const counter = { sent: 0 };
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (counter.sent >= size) return controller.close();
+      const piece = (counter.sent === 0 ? start : "").padEnd(Math.min(1024, size - counter.sent), " ");
+      counter.sent += piece.length;
+      controller.enqueue(new TextEncoder().encode(piece));
+    },
+  }, { highWaterMark: 0 });
+  return { counter, init: { method: "POST", body, duplex: "half" } as RequestInit };
+}
 
 const later = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
 const register = (body: object = {}) => call("/oauth/register", {
@@ -193,7 +212,6 @@ it("Ford sign-ins are limited per network, across accounts", async () => {
 
 it("registrations are limited per network and in total, and by size", async () => {
   expect((await register({ client_name: "x".repeat(16 * 1024) })).status).toBe(413);
-  expect((await send(env, "/oauth/register", { method: "POST", body: "{}" })).status).toBe(413);
   expect(kv.items.size).toBe(0);
   for (let i = 0; i < 20; i++) expect((await register()).status).toBe(201);
   const refused = await register();
@@ -225,8 +243,8 @@ it("token requests are limited per network, and renewals per connection", async 
   expect((await renew(refresh_token, agent.client_id)).status).toBe(429);
   expect((await renew(other.refresh_token, other.client_id)).status).toBe(200);
 
-  // 43 so far.
-  for (let i = 0; i < 257; i++) expect((await token({ grant_type: "refresh_token", refresh_token: "bad", client_id: "x" })).status).not.toBe(429);
+  // 42 so far, because the refused one didn't count.
+  for (let i = 0; i < 258; i++) expect((await token({ grant_type: "refresh_token", refresh_token: "bad", client_id: "x" })).status).not.toBe(429);
   expect((await token({})).status).toBe(429);
   ip = "203.0.113.2";
   expect((await token({})).status).not.toBe(429);
@@ -243,6 +261,164 @@ it("consent pages are limited per user, and need a Ford account", async () => {
   await linkFord(browser);
   for (let i = 0; i < 20; i++) expect((await browser.get(path)).text).toContain("use your Ford?");
   expect((await browser.get(path)).status).toBe(429);
+});
+
+it("consent pages are limited per user and in total each day", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { client_id } = (await (await register()).json()) as { client_id: string };
+  const path = `/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: CALLBACK, scope: "vehicle", code_challenge: "c".repeat(43), code_challenge_method: "S256" })}`;
+  const browsers: Browser[] = [];
+  for (let i = 0; i < 6; i++) {
+    ip = `198.51.100.${i}`;
+    const { browser } = await join();
+    await linkFord(browser);
+    browsers.push(browser);
+  }
+  const open = async (browser: Browser, times: number) => {
+    for (let i = 0; i < times; i++) expect((await browser.get(path)).status).toBe(200);
+  };
+  await open(browsers[0]!, 20);
+  later(3600);
+  await open(browsers[0]!, 20);
+  later(3600);
+  const stored = kv.items.size;
+  expect((await browsers[0]!.get(path)).status).toBe(429);
+  for (const browser of browsers.slice(1, 5)) await open(browser, 20);
+  later(3600);
+  for (const browser of browsers.slice(1, 5)) await open(browser, 20);
+  // 200 pages in all, so the sixth user gets none that day.
+  expect((await browsers[5]!.get(path)).status).toBe(429);
+  expect(kv.items.size).toBe(stored + 160);
+  later(86_400);
+  await open(browsers[5]!, 1);
+});
+
+it("a flood of token requests stops writing, and connected agents go on", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { browser } = await join();
+  await linkFord(browser);
+  const agent = await connect(browser);
+  const flood = { grant_type: "refresh_token", refresh_token: "bad", client_id: "x" };
+  // One network: 300 in 10 minutes, 600 a day.
+  ip = "192.0.2.1";
+  for (let i = 0; i < 600; i++) {
+    if (i === 300) later(600);
+    expect((await token(flood)).status).toBe(401);
+  }
+  later(600);
+  let before = limiterWrites();
+  const refused = await token(flood);
+  expect([refused.status, Number(refused.headers.get("Retry-After")) > 3600]).toEqual([429, true]);
+  expect(limiterWrites()).toBe(before);
+  // All networks: 2,000 a day.
+  for (let i = 0; i < 1400; i++) {
+    ip = `198.51.100.${i % 7}`;
+    expect((await token(flood)).status).toBe(401);
+  }
+  before = limiterWrites();
+  for (let i = 0; i < 50; i++) {
+    ip = `203.0.113.${100 + i}`;
+    expect((await token(flood)).status).toBe(429);
+  }
+  // Not even to clear out what has expired.
+  later(601);
+  expect((await token(flood)).status).toBe(429);
+  expect(limiterWrites()).toBe(before);
+
+  expect((await token({ grant_type: "refresh_token", refresh_token: agent.refresh_token, client_id: agent.client_id })).status).toBe(200);
+});
+
+it("only an existing connection has a limit of its own, and an empty or false field doesn't avoid it", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { browser } = await join();
+  await linkFord(browser);
+  const agent = await connect(browser);
+  const [userId, grantId] = agent.refresh_token.split(":") as [string, string];
+  const counted = () => limiterState.storage.sql.exec("SELECT key, count FROM hits WHERE key LIKE 'grant/%'").toArray();
+  const one = (count: number) => [{ key: `grant/${userId}:${grantId}`, count }];
+  expect(counted()).toEqual(one(1));
+  for (const secret of [`${"f".repeat(64)}:${grantId}:x`, `${userId}:madeup:x`, `nobody:${grantId}:x`]) {
+    expect((await token({ grant_type: "refresh_token", refresh_token: secret, client_id: agent.client_id })).status).toBe(400);
+  }
+  expect(counted()).toEqual(one(1));
+  const code = `${userId}:${grantId}:x`;
+  for (const refresh_token of ["", "x"]) await token({ grant_type: "authorization_code", refresh_token, code, client_id: agent.client_id });
+  await token({ grant_type: "refresh_token", refresh_token: code, code: "x", client_id: agent.client_id });
+  expect(counted()).toEqual(one(4));
+});
+
+it("a body is read only up to its limit, whatever its Content-Length says", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { browser } = await join();
+  await linkFord(browser);
+  const { access_token } = await connect(browser);
+  const form = { Origin: ORIGIN, "Content-Type": "application/x-www-form-urlencoded" };
+  const targets: [string, number, Record<string, string>][] = [
+    ["/mcp", 64, { Authorization: `Bearer ${access_token}` }], ["/login", 64, form], ["/oauth/token", 16, form], ["/oauth/register", 16, { "Content-Type": "application/json" }],
+  ];
+  const before = limiterWrites();
+  for (const [path, limitKb, headers] of targets) {
+    for (const length of [{}, { "Content-Length": "1" }] as Record<string, string>[]) {
+      const { counter, init } = chunked(1024 * 1024);
+      expect([path, (await call(path, { ...init, headers: { ...headers, ...length } })).status]).toEqual([path, 413]);
+      expect(counter.sent).toBeLessThanOrEqual((limitKb + 1) * 1024);
+    }
+  }
+  expect(limiterWrites()).toBe(before);
+
+  // Within the limit, a body without a length works.
+  const ping = await call("/mcp", { ...chunked(3000, '{"jsonrpc":"2.0","id":1,"method":"ping"}').init, headers: { Authorization: `Bearer ${access_token}` } });
+  expect(await ping.json()).toEqual({ jsonrpc: "2.0", id: 1, result: {} });
+  const registration = JSON.stringify({ client_name: "Agent", redirect_uris: [CALLBACK], token_endpoint_auth_method: "none" });
+  expect((await call("/oauth/register", { ...chunked(3000, registration).init, headers: { "Content-Type": "application/json" } })).status).toBe(201);
+  expect((await call("/login", { ...chunked(3000, "key=wrong&x=").init, headers: form })).status).toBe(403);
+});
+
+it("a disconnected agent gets 401 for everything, even while its token still works", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { browser } = await join();
+  await linkFord(browser);
+  const { access_token } = await connect(browser);
+  const messages = [
+    { id: 1, method: "ping" }, { id: 1, method: "nope" }, { method: "notifications/initialized" }, { id: 1, method: "initialize" }, { id: 1, method: "tools/list" }, {},
+  ];
+  const statuses = async () => {
+    const all = [];
+    for (const m of messages) all.push((await call("/mcp", { method: "POST", headers: { Authorization: `Bearer ${access_token}` }, body: JSON.stringify({ jsonrpc: "2.0", ...m }) })).status);
+    return all;
+  };
+  expect(await statuses()).toEqual([200, 200, 202, 200, 200, 202]);
+  // Only in the user's object: the OAuth library would still let the token through.
+  const [userId, secret] = browser.cookies.get("__Host-fp_session")!.split(".") as [string, string];
+  const user = users.get(userId)!;
+  await user.removeAgent(secret, (await user.account(secret)).agents[0]!.id);
+  expect(await statuses()).toEqual([401, 401, 401, 401, 401, 401]);
+});
+
+it("a bad request from an app is answered here, never by a redirect to the app", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { browser } = await join();
+  await linkFord(browser);
+  const evil = "https://evil.example/phish";
+  const { client_id } = (await (await register({ redirect_uris: [evil] })).json()) as { client_id: string };
+  const good = { response_type: "code", client_id, redirect_uri: evil, scope: "vehicle", state: "s", code_challenge: "c".repeat(43), code_challenge_method: "S256" };
+  for (const bad of [{ response_type: "Go to evil.example" }, { response_type: "" }, { code_challenge_method: "Go to evil.example" }, { code_challenge: "" }, { resource: "https://evil.example/mcp" }] as Record<string, string>[]) {
+    const answer = await browser.request(`/authorize?${new URLSearchParams({ ...good, ...bad })}`);
+    expect([answer.status, answer.location]).toEqual([400, null]);
+    expect(answer.text).toContain("This app can&#39;t connect");
+    expect(answer.text).not.toContain("evil.example");
+  }
+  expect((await browser.request(`/authorize?${new URLSearchParams(good)}`)).status).toBe(200);
+});
+
+it("signing in leads only to this site's own pages, without control characters", async () => {
+  const { key } = await join();
+  const next = async (path: string) => (await new Browser(ORIGIN).post("/login", { key, next: path })).location;
+  expect(await next("/authorize?client_id=a%20b&state=%0A")).toBe("/authorize?client_id=a%20b&state=%0A");
+  expect(await next("/requests/abc-_1")).toBe("/requests/abc-_1");
+  for (const bad of ["/authorize?a\r\nSet-Cookie: x=y", "/authorize?a\tb", "/authorize?a\0", "/authorize?a\x7f", "/authorize?\u{1f600}", "/requests/a\n", "//evil.example", "https://evil.example"]) {
+    expect([bad, await next(bad)]).toEqual([bad, "/"]);
+  }
 });
 
 it("each person and each agent reaches only one account", async () => {

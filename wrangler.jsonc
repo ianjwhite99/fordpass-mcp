@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "fordpass-mcp",
+  "name": "mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   // Puts the source code into .public, for the pages at /source and for `git clone`.
@@ -15,7 +15,7 @@
   // Serves the address that Cloudflare gives every Worker. The server answers only at `PUBLIC_ORIGIN`.
   "workers_dev": true,
   "preview_urls": false,
-  "vars": { "PUBLIC_ORIGIN": "https://fordpass-mcp.ian-9f3.workers.dev" },
+  "vars": { "PUBLIC_ORIGIN": "https://mcp.fordpass-mcp.workers.dev" },
   // TOKEN_KEY is added in the dashboard after the first deploy. Listing it as required here would make
   // that deploy fail. Until it exists, the Worker answers every request with 503.
   "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8961e6c23f8747aea25eac2fbb1c2151" }],

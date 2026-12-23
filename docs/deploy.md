@@ -16,7 +16,7 @@ You need:
 
    | Setting | Value |
    |---|---|
-   | `PUBLIC_ORIGIN` | `https://fordpass-mcp.<your subdomain>.workers.dev`, with no slash at the end. Your subdomain is shown under **Workers & Pages**, and `fordpass-mcp` is the `name` in the same file |
+   | `PUBLIC_ORIGIN` | `https://mcp.<your subdomain>.workers.dev`, with no slash at the end. Your subdomain is shown under **Workers & Pages**, and `mcp` is the `name` in the same file |
    | `kv_namespaces`, `id` | The ID of your KV namespace |
 
 To use a domain in your Cloudflare account instead, such as `fordpass.example.com`:

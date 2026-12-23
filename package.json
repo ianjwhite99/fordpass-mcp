@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "packageManager": "npm@11.21.3",
   "scripts": {
     "check": "tsc && tsc -p test",
     "test": "vitest run",

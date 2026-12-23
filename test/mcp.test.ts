@@ -53,6 +53,26 @@ it("a client learns the versions, and lists the tools", async () => {
   expect(list.tools).toHaveLength(5);
 });
 
+it("only an app that can't show a question gets the code, and is told that the agent has to ask", async () => {
+  const seen = async (capabilities: object) => {
+    const { instructions } = (await send("server/discover", {}, { capabilities })).body.result;
+    const tools: any[] = (await send("tools/list", {}, { capabilities })).body.result.tools;
+    return { instructions, tools, lock: tools.find((t) => t.name === "lock_vehicle") };
+  };
+  const native = await seen({ elicitation: {} });
+  expect(JSON.stringify(native)).not.toMatch(/confirmation_code|in the chat/);
+  expect((await lock({ arguments: { confirmation_code: "x" } })).body.result).toMatchObject({ isError: true, content: [{ text: "This tool does not take one of those arguments." }] });
+  expect(calls).toEqual([]);
+
+  const chat = await seen({});
+  expect(chat.instructions).toMatch(/Ask the user that question in the chat.*only after a clear yes/);
+  expect(chat.lock.description).toContain("the first call sends nothing");
+  expect(chat.tools.filter((t) => "confirmation_code" in t.inputSchema.properties)).toEqual([chat.lock]);
+  expect(chat.lock.inputSchema.required).toEqual([]);
+  await lock({ arguments: { confirmation_code: "x" } }, { capabilities: {} });
+  expect(calls).toEqual([["call", "lock_vehicle", { confirmation_code: "x" }, false]]);
+});
+
 it("a question goes to the app, and only the app's answer comes back", async () => {
   const { status, body } = await lock();
   expect([status, body.result.resultType, body.result.requestState]).toEqual([200, "input_required", "id-1"]);

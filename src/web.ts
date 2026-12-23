@@ -128,7 +128,7 @@ async function signInPage(request: Request, env: Env, next: string, { problem, s
   const csrf = hidden("csrf", await csrfOf(s.sealed));
   const { scheme, label } = findRegion(s.region)!;
   const why = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
-    : "Let an AI agent check your Ford. You choose what else it may do, and whether it has to ask you first. Sign in with your FordPass account.";
+    : "Let an AI agent check your Ford and send it commands, such as unlocking the doors. Your agent's app decides when to ask you first. Sign in with your FordPass account.";
   return page("Sign in with Ford", html`
 <h1>Sign in with Ford</h1>
 <p>${why}</p>
@@ -207,10 +207,11 @@ ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 </section>
 <section>
 <h2>Commands</h2>
-<p>Choose what agents may do. These choices apply to every agent you connect.</p>
+<p>There is nothing you have to set here. Your agent's app has its own permission setting for each command, and that decides whether it asks you first. To add a limit for every agent you connect, change a command here:</p>
 <ul>
-<li><strong>Ask me</strong> shows you a yes-or-no question in the agent's app each time. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there. Once an app has been able to show the question, a yes in its chat no longer counts.</li>
-<li><strong>Allow without asking</strong> lets the agent decide. It could unlock or start your vehicle by mistake.</li>
+<li><strong>Allow</strong> sends the command as soon as the app does. If the app doesn't ask you, nothing else will, so an agent could unlock or start your vehicle by mistake.</li>
+<li><strong>Ask me</strong> adds a yes-or-no question from this site each time, even if the app is set to always allow. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there. Once an app has been able to show the question, a yes in its chat no longer counts.</li>
+<li><strong>Off</strong> refuses the command, whatever the app allows.</li>
 </ul>
 <form method="post" action="/commands">
 ${hidden("csrf", v.csrf)}
@@ -239,7 +240,7 @@ ${recent.length > 0 && html`<section>
 </section>`);
 }
 
-const MODE_WORDS: Record<Mode, string> = { off: "Off", ask: "Ask me", allow: "Allow without asking" };
+const MODE_WORDS: Record<Mode, string> = { allow: "Allow", ask: "Ask me", off: "Off" };
 
 const STATE_WORDS: Record<CommandRequest["state"], string> = {
   waiting: "Waiting for your answer", waiting_in_chat: "Waiting for your answer", declined: "Declined", expired: "Not answered", running: "Running", done: "Done", sent: "Sent", failed: "Failed", unknown: "Result unknown",
@@ -334,7 +335,7 @@ ${about.redirectIsLoopback && html`<section class="notice"><p>That is an app on 
 <li>See your vehicles, with their VINs, state and location</li>
 ${commandLines(commands)}
 </ul>
-<p class="quiet">It never sees your Ford sign-in, and you can disconnect it at any time.</p>
+<p class="quiet">It never sees your Ford sign-in. You can disconnect it, or turn commands off, at any time in this site's settings.</p>
 </section>
 <form method="post" action="/authorize">
 ${hidden("csrf", v.csrf)}${hidden("handle", consent.handle)}
@@ -372,8 +373,8 @@ async function consentAnswer(request: Request, env: Env, v: Visitor, form: Form)
 function commandLines(commands: Modes): Html {
   const titles = (mode: Mode): string => COMMANDS.filter((c) => commands[c.name] === mode).map((c) => c.title.toLowerCase()).join(", ");
   const [ask, allow] = [titles("ask"), titles("allow")];
-  if (!ask && !allow) return html`<li>Use no commands, because they are all off. You can turn them on later in the settings.</li>`;
-  return html`${allow && html`<li><strong>Without asking you:</strong> ${allow}</li>`}${ask && html`<li>After you say yes in its app, or to the agent in the chat if the app can't ask: ${ask}</li>`}`;
+  if (!ask && !allow) return html`<li>Use no commands, because they are all off. You can allow them later in the settings.</li>`;
+  return html`${allow && html`<li><strong>Send these commands:</strong> ${allow}. Its own permission setting decides whether it asks you first. This site doesn't ask</li>`}${ask && html`<li>Send these after you say yes in its app, or to the agent in the chat if the app can't ask: ${ask}</li>`}`;
 }
 
 /** The name an app chose for itself, without line breaks or characters that change the text around it. */

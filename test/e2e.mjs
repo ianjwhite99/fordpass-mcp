@@ -103,7 +103,6 @@ const b1 = new Agent("Bob's agent");
 
 /** Chooses the modes of commands on the settings page. All others are turned off. */
 const choose = async (who, modes) => who.submit(await who.get("/"), "/commands", Object.entries(modes));
-const ON = /value="(ask|allow)" selected/;
 const fordUrl = (page) => unescape(/<a href="([^"]+authorize[^"]+)"/.exec(page.text)[1]);
 /** Signs in on the page that asks for it, as `person` has to: on Ford's site, then with the pasted link. */
 const signIn = (who, page, person) => who.submit(page, "/ford/finish", [["link", ` ${ford.signIn(fordUrl(page), person)}\n`]]);
@@ -180,7 +179,15 @@ step("saying no to an agent gives it nothing", async () => {
   assert.equal(back.searchParams.get("code"), null);
 });
 
-step("reading works, and commands are off", async () => {
+step("reading works, and commands are allowed until the user turns them off", async () => {
+  assert.equal((await a1.tools()).length, 13);
+  assert.match((await a1.call("lock_vehicle")).text, /^Done/);
+  assert.equal(a1.questions.length, 0);
+  assert.deepEqual(ford.commands.splice(0).map((c) => c.type), ["lock"]);
+  await choose(alice, {});
+  await a1.client.close();
+  a1.client = a1.newClient();
+  await a1.client.connect(a1.transport());
   assert.deepEqual(await a1.tools(), ["sign_in_status", "list_vehicles", "vehicle_status", "command_status"]);
   assert.match((await a1.call("sign_in_status")).text, /is connected/);
   const list = JSON.parse((await a1.call("list_vehicles")).text);
@@ -331,7 +338,8 @@ step("users are apart from each other", async () => {
   const home = await signIn(bob, await bob.get("/"), "bob");
   assert.match(home.text, /<h1>Settings/);
   assert.doesNotMatch(home.text, /Claude|Agent in another browser/);
-  assert.doesNotMatch(home.text, ON);
+  assert.equal(home.text.match(/value="allow" selected/g).length, 9);
+  await choose(bob, {});
   await b1.connect(async (path) => approve(bob, await bob.get(path)));
   assert.deepEqual(await vins(b1), [PEOPLE.bob.vin]);
   assert.deepEqual(await vins(a1), [VIN]);
@@ -377,7 +385,7 @@ step("deleting the account deletes everything", async () => {
   const home = await signIn(alice, await alice.get("/"), "alice");
   assert.match(home.text, /<h1>Settings/);
   assert.doesNotMatch(home.text, /Second agent|Recent commands/);
-  assert.doesNotMatch(home.text, ON);
+  assert.equal(home.text.match(/value="allow" selected/g).length, 9);
   await assert.rejects(a2.tools());
   await alice.submit(home, "/delete", [["sure", "yes"]]);
   await bob.submit(await bob.get("/"), "/delete", [["sure", "yes"]]);

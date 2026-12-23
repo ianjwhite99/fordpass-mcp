@@ -1,16 +1,17 @@
 /** The version of MCP without a handshake, where a tool can ask the user something, and what older versions get instead. */
 import { beforeEach, expect, it } from "vitest";
 import { type Agent, type Answer, handleMcp } from "../src/mcp";
-import { COMMANDS, inMode, READ_TOOLS } from "../src/tools";
+import { COMMANDS, inMode, type Mode, READ_TOOLS } from "../src/tools";
 
 const P = "io.modelcontextprotocol/";
 const VERSION = "2026-07-28";
 let calls: unknown[][];
 let connected: boolean;
 let popupOnly: boolean;
+let mode: Mode;
 
 const agent: Agent = {
-  tools: async () => (connected ? [...READ_TOOLS, { ...inMode(COMMANDS[0]!, "ask"), popupOnly }] : null),
+  tools: async () => (connected ? [...READ_TOOLS, { ...inMode(COMMANDS[0]!, mode), popupOnly }] : null),
   canAsk: async () => void calls.push(["canAsk"]),
   call: async (name, args, canAsk) => {
     calls.push(["call", name, args, canAsk]);
@@ -26,6 +27,7 @@ beforeEach(() => {
   calls = [];
   connected = true;
   popupOnly = false;
+  mode = "ask";
 });
 
 interface Options {
@@ -54,6 +56,18 @@ it("a client learns the versions, and lists the tools", async () => {
   const list = (await send("tools/list")).body.result;
   expect(list).toMatchObject({ resultType: "complete", ttlMs: 0, cacheScope: "private" });
   expect(list.tools).toHaveLength(5);
+});
+
+it("nobody is told to ask when no command is set to ask", async () => {
+  mode = "allow";
+  for (const [capabilities, popup] of [[{ elicitation: {} }, true], [{}, true], [{}, false]] as const) {
+    popupOnly = popup;
+    const { instructions } = (await send("server/discover", {}, { capabilities })).body.result;
+    expect(instructions).toContain("Use a command only when the user asked for it. If they say no");
+    expect(instructions).not.toMatch(/approve|in the chat|popup/);
+    const { tools } = (await send("tools/list", {}, { capabilities })).body.result;
+    expect(tools.at(-1)).toMatchObject({ name: "lock_vehicle", description: expect.stringContaining("sends it at once"), annotations: { readOnlyHint: false, destructiveHint: true } });
+  }
 });
 
 it("only an app that can't show a question gets the code, and is told that the agent has to ask", async () => {

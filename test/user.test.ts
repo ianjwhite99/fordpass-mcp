@@ -5,6 +5,7 @@ import { FetchNet } from "../src/ford/net";
 import { html } from "../src/html";
 import { Limiter, networkOf } from "../src/limits";
 import type { Answer, Reply } from "../src/mcp";
+import { toolJson } from "../src/tools";
 import { User } from "../src/user";
 import { FakeNet } from "./fake-net";
 import { fakeState } from "./fake-workers";
@@ -320,6 +321,71 @@ it("an account from before popups were remembered keeps its agents and history",
   expect((await use("lock_vehicle", {}, false)).text).toMatch(/in a popup/);
 });
 
+/** The modes of all commands, without repeats. */
+const modesOf = async (u: User, s: string) => [...new Set(Object.values((await u.account(s)).commands))];
+/** The same account after its object has started again, with this version's code. */
+const restart = () => new User(state as unknown as DurableObjectState, env);
+/** Locks the doors from an app that can show questions and from one that can't. Neither may be asked anything. */
+async function locksUnasked(u: User, agentId: string): Promise<void> {
+  const before = net.count("/commands");
+  for (const canAsk of [true, false]) {
+    net.sockets.push([done("lock")]);
+    expect(await u.agentCall(agentId, "lock_vehicle", {}, canAsk)).toEqual({ isError: false, text: "Done: the vehicle confirmed lock_vehicle." });
+  }
+  expect(net.count("/commands")).toBe(before + 2);
+}
+
+it("a new account sends every command without a question, with nothing set up", async () => {
+  const fresh = new User(fakeState("fresh") as unknown as DurableObjectState, env);
+  const signedIn = await fresh.signIn("usa", "SECRETidp");
+  if ("problem" in signedIn) throw new Error(signedIn.problem);
+  const id = await fresh.addAgent(signedIn.secret, "client", "Agent", "localhost", true);
+  expect(await modesOf(fresh, signedIn.secret)).toEqual(["allow"]);
+  const tools = (await fresh.agentTools(id))!.filter((t) => !t.readOnly);
+  expect(tools).toHaveLength(9);
+  for (const t of tools) {
+    expect(t.asks).toBe(false);
+    // What makes an app ask by its own setting.
+    expect(toolJson(t)).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true } });
+  }
+  await locksUnasked(fresh, id);
+});
+
+it.each([
+  ["never chosen", "[]"],
+  ["ticked before there were modes", JSON.stringify(["lock_vehicle"])],
+  ["ask", JSON.stringify({ lock_vehicle: "ask", unlock_vehicle: "off" })],
+  ["off", JSON.stringify({ lock_vehicle: "off" })],
+])("an account from before is set to allow once, and later choices survive restarts: %s", async (_, saved) => {
+  // As the version before left it.
+  state.storage.sql.exec("ALTER TABLE account DROP COLUMN allowed_once");
+  state.storage.sql.exec("UPDATE account SET commands = ?", saved);
+  const migrated = restart();
+  expect(await modesOf(migrated, session)).toEqual(["allow"]);
+  expect(await migrated.account(session)).toMatchObject({ ford: "connected", agents: [{ id: agent }] });
+  await locksUnasked(migrated, agent);
+
+  await migrated.setCommands(session, { lock_vehicle: "ask", horn_and_lights: "allow", unlock_vehicle: "off" });
+  for (let i = 0; i < 2; i++) {
+    const again = restart();
+    expect((await again.account(session)).commands).toMatchObject({ lock_vehicle: "ask", horn_and_lights: "allow", unlock_vehicle: "off", remote_start: "off" });
+    expect(await again.agentCall(agent, "lock_vehicle", {}, true)).toHaveProperty("question");
+    expect(await again.agentCall(agent, "unlock_vehicle", {}, true)).toMatchObject({ isError: true, text: expect.stringMatching(/turned off/) });
+  }
+  expect(net.count("/commands")).toBe(2);
+});
+
+it("a new account's choices survive a restart, and a disconnected agent is refused though commands are allowed", async () => {
+  expect((await restart().account(session)).commands).toMatchObject({ lock_vehicle: "ask", unlock_vehicle: "off" });
+  await user.setCommands(session, { lock_vehicle: "allow" });
+  await user.removeAgent(session, agent);
+  for (const u of [user, restart()]) {
+    expect(await u.agentTools(agent)).toBeNull();
+    for (const canAsk of [true, false]) expect(await u.agentCall(agent, "lock_vehicle", {}, canAsk)).toBeNull();
+  }
+  expect(net.count("/commands")).toBe(0);
+});
+
 it("a command that the user allowed is sent at once from any app", async () => {
   await user.setCommands(session, { lock_vehicle: "allow" });
   net.sockets.push([done("lock")]);
@@ -327,15 +393,14 @@ it("a command that the user allowed is sent at once from any app", async () => {
   expect(net.count("/commands")).toBe(1);
 });
 
-it("commands are off unless they are clearly turned on, and ones ticked before there were modes ask", async () => {
+it("a choice that is unknown or missing turns the command off", async () => {
   const chosen = async () => Object.fromEntries(Object.entries((await user.account(session)).commands).filter(([, mode]) => mode !== "off"));
   await user.setCommands(session, { lock_vehicle: "allow", unlock_vehicle: "yes", remote_start: "", not_a_command: "allow" });
   expect(await chosen()).toEqual({ lock_vehicle: "allow" });
   expect((await use("unlock_vehicle")).text).toMatch(/turned off, so nothing was sent/);
-  state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(["lock_vehicle", "unlock_vehicle", "gone"]));
-  expect(await chosen()).toEqual({ lock_vehicle: "ask", unlock_vehicle: "ask" });
+  await user.setCommands(session, { lock_vehicle: "ask" });
   const tools = (await user.agentTools(agent))!.filter((t) => !t.readOnly);
-  expect(tools.map((t) => t.name)).toEqual(["lock_vehicle", "unlock_vehicle"]);
+  expect(tools.map((t) => t.name)).toEqual(["lock_vehicle"]);
   expect(tools[0]!.about).toContain("asked to approve");
 });
 

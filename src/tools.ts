@@ -19,8 +19,11 @@ export interface CommandTool extends Tool {
   title: string;
 }
 
-/** Whether agents may use a command: never, after the user says yes, or freely. */
-export const MODES = ["off", "ask", "allow"] as const;
+/**
+ * What this server does with a command: send it, ask the user first, or refuse it. Every account starts with "allow",
+ * because the agent's app has its own permission setting for each tool, and a second question would overrule it.
+ */
+export const MODES = ["allow", "ask", "off"] as const;
 export type Mode = (typeof MODES)[number];
 
 const VIN = { name: "vin", about: "The vehicle's VIN. Leave it out if the account has only one vehicle.", required: false };
@@ -50,7 +53,7 @@ export const WARNINGS: Partial<Record<Command, string>> = {
 
 /** The command as an agent sees it in this mode. */
 export const inMode = (c: CommandTool, mode: Mode): Tool => ({
-  ...c, asks: mode === "ask", about: `${c.about} ${mode === "ask" ? "The user is asked to approve it before it is sent." : "It is sent at once, without asking the user."}`,
+  ...c, asks: mode === "ask", about: `${c.about} ${mode === "ask" ? "The user is asked to approve it before it is sent." : "This server sends it at once, without a question of its own."}`,
 });
 
 /** The argument that says the user agreed in the chat. Only apps that can't show a question have it. */

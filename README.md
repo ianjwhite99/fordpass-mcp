@@ -1,6 +1,6 @@
 # FordPass MCP server
 
-An [MCP](https://modelcontextprotocol.io) server that lets an AI agent read your Ford's status through your own FordPass account. It can also lock, unlock, remote start and so on. You choose for each command whether agents can't use it, have to ask you each time, or may use it without asking.
+An [MCP](https://modelcontextprotocol.io) server that lets an AI agent read your Ford's status through your own FordPass account. It can also lock, unlock, remote start and so on. Your agent's app decides when to ask you first, by its own permission setting for each tool. You can also have this server ask, or turn a command off.
 
 It is written in TypeScript, runs on Cloudflare Workers' free plan, and is open to anyone. People add `https://fordpass.dorne.dev/mcp` to their AI agent and sign in with their FordPass account. There is no other account or password.
 
@@ -61,7 +61,7 @@ From then on, every merge to `main` is deployed.
 
 1. Open `https://fordpass.dorne.dev`. A certificate error in the first few minutes usually means that the certificate is still being issued.
 2. Add the MCP to your agent as described under [Use](#use), on a computer.
-3. Ask your agent for the vehicle's status, and check it before you turn on any command.
+3. Ask your agent for the vehicle's status, and check it before you use any command.
 4. If you can, sign in from a second browser with a different FordPass account, and check that its settings page doesn't show your agent.
 
 If signing in or reading the status fails, stop. Trying again and again could get the Ford account locked.
@@ -71,7 +71,7 @@ If signing in or reading the status fails, stop. Trying again and again could ge
 - **The build fails:** read its log in the Worker's **Deployments** tab, under **View build history**.
 - **"This server is not set up yet." doesn't go away:** `TOKEN_KEY` is missing or too short. The Worker's logs say so.
 - **A merge doesn't start a build:** check the production branch and the build watch paths.
-- **A release is bad:** roll back to the previous version under **Deployments**. This doesn't undo changes to stored data. The versions that still had account keys can't read the accounts of later ones.
+- **A release is bad:** roll back to the previous version under **Deployments**. This doesn't undo changes to stored data, such as commands that were set to **Allow**. The versions that still had account keys can't read the accounts of later ones.
 - **You have to stop it now:** remove `fordpass.dorne.dev` under **Settings > Domains & Routes**. The next deploy would add it back, so disconnect the repository under **Settings > Build** too. There is no way to remove just one person.
 
 To use another domain, change `routes` and `PUBLIC_ORIGIN` in `wrangler.jsonc`. For another Cloudflare account, create a KV namespace there and put its ID in `kv_namespaces`.
@@ -95,12 +95,14 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 
    This takes a computer, because a phone's browser can't show that link. The steps are for Chrome and Edge. They were checked in Chrome 159 with a stand-in for Ford's page, not with the real one. A whole Console line with the link in it ("Failed to launch 'fordapp://userauthorized/...'") can be pasted too, but Chrome 159 no longer shows the link there.
 3. Approve the agent on the page that follows.
-4. Commands are off. On the settings page, `https://fordpass.dorne.dev`, choose for each one:
-   - **Off:** agents can't use it.
-   - **Ask me:** your agent's app shows you a question with two buttons each time, and the command is sent only if you accept. In Claude's phone app they were **Submit** and **Decline** when last seen. If the app can't show one, the agent is told to ask you in the chat, and the server relies on it to really do so.
-   - **Allow without asking:** the agent decides. Your app may still ask you before it uses a tool, which this server neither sees nor controls.
 
-   The choices apply to every agent you connect. Commands you ticked before there were these choices are set to **Ask me**.
+That's all. Commands work at once, and your app's own permission setting for each tool decides whether it asks you first. In Claude, "Needs approval" asks each time and "Always allow" doesn't. The server marks every command as one that changes something (`readOnlyHint: false`, `destructiveHint: true`), so that apps can ask by default. **It can't see or check what your app does: if the app doesn't ask, nothing does.**
+
+If you want a limit that holds for every agent, whatever its app is set to, you can change a command on the settings page, `https://fordpass.dorne.dev`:
+
+- **Allow:** the server sends it as soon as the app does. Every command starts with this.
+- **Ask me:** the server adds its own question, even if the app is set to always allow. Your agent's app shows you a question with two buttons each time, and the command is sent only if you accept. In Claude's phone app they are **Accept** and **Decline**. If the app can't show one, the agent is told to ask you in the chat, and the server relies on it to really do so.
+- **Off:** agents can't use it.
 
 If you open `https://fordpass.dorne.dev/mcp` in a browser, you get to the same sign-in page, or to the settings if you are signed in.
 
@@ -108,17 +110,23 @@ A browser stays signed in for 30 days, so another agent in the same browser only
 
 ### Apps that can ask you
 
-For "Ask me", the app itself shows the question if it supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. The question has no fields to fill in, only the app's two buttons. MCP's schema allows that, but neither MCP's nor Claude's docs say how an app shows it. It has been tested with the official MCP client. Claude's phone app has shown an earlier version of the question, which had a field, but this one hasn't been tried in Claude yet.
+This is only about commands you set to "Ask me". The app itself shows the question if it supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. The question has no fields to fill in, only the app's two buttons. MCP's schema allows that, but neither MCP's nor Claude's docs say how an app shows it. It has been tested with the official MCP client, and Claude's phone app has shown it with **Accept** and **Decline**.
 
 **Some apps handle a question without fields badly.** OpenCode has [a reported bug](https://github.com/anomalyco/opencode/issues/63463) where it accepts one by itself and never shows it, so "Ask me" would not protect you there. The server can't tell that from a real yes. Before you rely on "Ask me" in an app, set `lock_vehicle` to it, ask for the doors to be locked, and check that the question appears.
 
 In any other app, the agent has to ask you in the chat. Its first call sends nothing. The server answers with the question, which names the command and the vehicle, and a confirmation code, and tells the agent to call again with the code only after you say yes. **The server can't see the chat, so it relies on the agent to really ask you.** An agent that ignores this, or runs with nobody there, could confirm the command itself. If that is too much trust for a command, turn it off, or use an app that shows the question.
 
-If such an app says that it doesn't know `confirmation_code`, it still has an old list of tools. Reconnect it.
+Once your agent's app has told the server that it can show the question, a yes in the chat no longer counts for that connection. Where the same connection can't show it, perhaps in another kind of chat, commands set to "Ask me" are refused. Connecting the agent again starts over.
+
+The settings page shows for each recent command whether you approved it in the popup or, by the agent's word, in the chat.
+
+If an app where the agent asks in the chat says that it doesn't know `confirmation_code`, it still has an old list of tools. Reconnect it.
 
 ### Accounts from before
 
-Earlier versions had an account key. Those accounts can't be matched to a Ford user, so they are not carried over. After the update, an agent that was connected to one gets "unauthorized" the next time it is used, and that erases the old account, with its Ford tokens, settings and history. Connect the agent again and sign in with Ford, then choose your commands again. The Ford account and the vehicle aren't affected. The data of an old account that nothing ever contacts again stays, with its Ford tokens encrypted.
+Commands used to be off until you turned them on. The first time an account is used after the update, all of its commands are set to **Allow**, including any that were set to **Off**. This happens once. What you choose after that stays.
+
+Earlier versions had an account key. Those accounts can't be matched to a Ford user, so they are not carried over. After the update, an agent that was connected to one gets "unauthorized" the next time it is used, and that erases the old account, with its Ford tokens, settings and history. Connect the agent again and sign in with Ford. The Ford account and the vehicle aren't affected. The data of an old account that nothing ever contacts again stays, with its Ford tokens encrypted.
 
 ## Tools
 
@@ -138,9 +146,11 @@ Everything from `lock_vehicle` down is a command.
 
 ## How it stays safe
 
-- **Approval in the app.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again and says that you accepted, within 5 minutes, from the same agent and for the same command and vehicle. It works once. The model can't accept for you, because it only fills in the tool's arguments, and none of them approves anything.
-- **Approval in the chat.** In an app that can't show the question, the agent asks instead. The first call never sends. It returns a random code that works once, within 5 minutes, for the same user, agent connection, command and vehicle. The code proves that there was a first call, not that you were asked: the model has the code, so here the server relies on the agent. Apps that can show the question don't get a code and can't use one.
-- **The app's limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest or faulty app could accept without asking. Connect only apps you trust, and leave commands off that you don't need.
+- **The app's permission setting.** By default it is the only thing between an agent and a command, so check what your app does before you rely on it. This server only limits how many commands are sent.
+- **"Ask me", in the app.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again and says that you accepted, within 5 minutes, from the same agent and for the same command and vehicle. It works once. The model can't accept for you, because it only fills in the tool's arguments, and none of them approves anything.
+- **"Ask me", in the chat.** In an app that can't show the question, the agent asks instead. The first call never sends. It returns a random code that works once, within 5 minutes, for the same user, agent connection, command and vehicle. The code proves that there was a first call, not that you were asked: the model has the code, so here the server relies on the agent. Once an app has said that it can show the question, that agent connection gets no code and can't use an older one.
+- **Turning a command off** declines the requests for it that are still waiting, and disconnecting Ford declines all of them. Turning it on again doesn't bring them back.
+- **The app's limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest or faulty app could accept without asking. Connect only apps you trust, and turn off commands that no agent should ever use.
 - **Browsers.** An agent that controls your signed-in browser can do whatever you can. So can anyone who can sign in to your FordPass account, and people who share one share the account here.
 - **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. Whoever runs the server has `TOKEN_KEY` and could decrypt them.
 - **Each user** has a separate Durable Object. An agent's token leads to one user's object only.

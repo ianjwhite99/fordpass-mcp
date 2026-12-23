@@ -207,9 +207,9 @@ ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 </section>
 <section>
 <h2>Commands</h2>
-<p>There is nothing you have to set here. Your agent's app has its own permission setting for each command, and that decides whether it asks you first. To add a limit for every agent you connect, change a command here:</p>
+<p>Your agent's app has its own permission setting for each command, and that decides whether it asks you first. Here you can set a limit for every agent you connect, or lift one:</p>
 <ul>
-<li><strong>Allow</strong> sends the command as soon as the app does. If the app doesn't ask you, nothing else will, so an agent could unlock or start your vehicle by mistake.</li>
+<li><strong>Allow</strong> sends the command as soon as the app does. This site tells the app that unlocking and starting are sensitive, but if the app doesn't ask you, such as in an auto mode, nothing else will. An agent could then do either by mistake.</li>
 <li><strong>Ask me</strong> adds a yes-or-no question from this site each time, even if the app is set to always allow. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there. Once an app has been able to show the question, a yes in its chat no longer counts.</li>
 <li><strong>Off</strong> refuses the command, whatever the app allows.</li>
 </ul>

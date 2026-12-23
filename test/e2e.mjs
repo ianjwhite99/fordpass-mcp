@@ -180,7 +180,9 @@ step("saying no to an agent gives it nothing", async () => {
 });
 
 step("reading works, and commands are allowed until the user turns them off", async () => {
-  assert.equal((await a1.tools()).length, 13);
+  const { tools } = await a1.client.listTools();
+  assert.equal(tools.length, 13);
+  assert.deepEqual(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name), ["unlock_vehicle", "remote_start"]);
   assert.match((await a1.call("lock_vehicle")).text, /^Done/);
   assert.equal(a1.questions.length, 0);
   assert.deepEqual(ford.commands.splice(0).map((c) => c.type), ["lock"]);

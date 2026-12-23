@@ -96,11 +96,11 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
    This takes a computer, because a phone's browser can't show that link. The steps are for Chrome and Edge. They were checked in Chrome 159 with a stand-in for Ford's page, not with the real one. A whole Console line with the link in it ("Failed to launch 'fordapp://userauthorized/...'") can be pasted too, but Chrome 159 no longer shows the link there.
 3. Approve the agent on the page that follows.
 
-That's all. Commands work at once, and your app's own permission setting for each tool decides whether it asks you first. In Claude, "Needs approval" asks each time and "Always allow" doesn't. The server marks every command as one that changes something (`readOnlyHint: false`, `destructiveHint: true`), so that apps can ask by default. **It can't see or check what your app does: if the app doesn't ask, nothing does.**
+That's all. In a new account, commands work at once, and your app's own permission setting for each tool decides whether it asks you first. In Claude, "Needs approval" asks each time and "Always allow" doesn't. The server marks only `unlock_vehicle` and `remote_start` as sensitive (`destructiveHint: true`), and the tools that only read as read-only (`readOnlyHint: true`). An app can go by these hints when it decides whether to ask, but nothing makes it. **The server can't see or check what your app does: if the app doesn't ask, such as in an auto mode, nothing does.**
 
 If you want a limit that holds for every agent, whatever its app is set to, you can change a command on the settings page, `https://fordpass.dorne.dev`:
 
-- **Allow:** the server sends it as soon as the app does. Every command starts with this.
+- **Allow:** the server sends it as soon as the app does. In a new account, every command starts with this.
 - **Ask me:** the server adds its own question, even if the app is set to always allow. Your agent's app shows you a question with two buttons each time, and the command is sent only if you accept. In Claude's phone app they are **Accept** and **Decline**. If the app can't show one, the agent is told to ask you in the chat, and the server relies on it to really do so.
 - **Off:** agents can't use it.
 
@@ -124,7 +124,9 @@ If an app where the agent asks in the chat says that it doesn't know `confirmati
 
 ### Accounts from before
 
-Commands used to be off until you turned them on. The first time an account is used after the update, all of its commands are set to **Allow**, including any that were set to **Off**. This happens once. What you choose after that stays.
+Commands used to be off until you turned them on, and **Ask me** was the careful way to do that. The first time an account is used after the update, each command that was set to **Ask me** changes to **Allow**. Commands that were off stay off, so turn on the ones you want. This happens once. What you choose after that stays.
+
+Agents stay connected through this, and the change applies to their next call. An app that keeps an old list of tools doesn't see which commands are sensitive until it loads the list again. If it still treats all of them alike, start a new session or reconnect it.
 
 Earlier versions had an account key. Those accounts can't be matched to a Ford user, so they are not carried over. After the update, an agent that was connected to one gets "unauthorized" the next time it is used, and that erases the old account, with its Ford tokens, settings and history. Connect the agent again and sign in with Ford. The Ford account and the vehicle aren't affected. The data of an old account that nothing ever contacts again stays, with its Ford tokens encrypted.
 

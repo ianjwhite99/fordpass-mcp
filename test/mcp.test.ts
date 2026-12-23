@@ -1,7 +1,7 @@
 /** The version of MCP without a handshake, where a tool can ask the user something, and what older versions get instead. */
 import { beforeEach, expect, it } from "vitest";
 import { type Agent, type Answer, handleMcp } from "../src/mcp";
-import { COMMANDS, inMode, type Mode, READ_TOOLS } from "../src/tools";
+import { COMMANDS, inMode, type Mode, READ_TOOLS, toolJson } from "../src/tools";
 
 const P = "io.modelcontextprotocol/";
 const VERSION = "2026-07-28";
@@ -66,7 +66,16 @@ it("nobody is told to ask when no command is set to ask", async () => {
     expect(instructions).toContain("Use a command only when the user asked for it. If they say no");
     expect(instructions).not.toMatch(/approve|in the chat|popup/);
     const { tools } = (await send("tools/list", {}, { capabilities })).body.result;
-    expect(tools.at(-1)).toMatchObject({ name: "lock_vehicle", description: expect.stringContaining("sends it at once"), annotations: { readOnlyHint: false, destructiveHint: true } });
+    expect(tools.at(-1)).toMatchObject({ name: "lock_vehicle", description: expect.stringContaining("sends it at once"), annotations: { readOnlyHint: false, destructiveHint: false } });
+  }
+});
+
+it("only unlocking and starting are marked as sensitive, and nothing tells the app that it must ask", () => {
+  for (const m of ["ask", "allow"] as const) {
+    const tools = [...READ_TOOLS, ...COMMANDS.map((c) => inMode(c, m))].map((t) => toolJson(t) as any);
+    expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name)).toEqual(["unlock_vehicle", "remote_start"]);
+    expect(tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name)).toEqual(READ_TOOLS.map((t) => t.name));
+    for (const t of tools) expect([Object.keys(t), Object.keys(t.annotations)]).toEqual([["name", "description", "inputSchema", "annotations"], ["readOnlyHint", "destructiveHint", "openWorldHint"]]);
   }
 });
 

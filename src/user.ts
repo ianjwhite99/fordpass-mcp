@@ -70,7 +70,7 @@ const WAITING = "('waiting', 'waiting_in_chat')";
 /** Whether the agent's app ever said that it can show the user a question. From then on, no yes from the chat counts for this agent. */
 const POPUP_COLUMN = "popup INTEGER NOT NULL DEFAULT 0";
 const APPROVAL_COLUMN = "approval TEXT NOT NULL DEFAULT ''";
-/** Its being there says that the commands of an account from before were set to allow. */
+/** Its being there says that "ask" was changed to "allow" in an account from before. */
 const ALLOWED_COLUMN = "allowed_once INTEGER NOT NULL DEFAULT 1";
 
 const nowS = (): number => Math.floor(Date.now() / 1000);
@@ -103,10 +103,14 @@ export class User extends DurableObject<Env> {
     } else if (this.exists()) {
       this.addColumn("agents", "popup", POPUP_COLUMN);
       this.addColumn("requests", "approval", APPROVAL_COLUMN);
-      // Accounts from before the agent's app decided had commands off, or set to ask. All are allowed now, but only
-      // once: the new column marks it as done, so what the user chooses from here on stays.
+      // Before the agent's app decided, "ask" was the careful way to turn a command on. It becomes "allow", but only
+      // once: the new column marks it as done, so an "ask" that the user chooses from here on stays. What is off stays off.
       ctx.storage.transactionSync(() => {
-        if (this.addColumn("account", "allowed_once", ALLOWED_COLUMN)) this.sql.exec("UPDATE account SET commands = ?", ALL_ALLOWED);
+        if (!this.addColumn("account", "allowed_once", ALLOWED_COLUMN)) return;
+        const saved = JSON.parse(this.row().commands) as string[] | Record<string, string>;
+        // A list is from before there were modes. It holds the commands that were ticked.
+        const on = Array.isArray(saved) ? saved : Object.entries(modes(saved)).filter(([, mode]) => mode !== "off").map(([name]) => name);
+        this.sql.exec("UPDATE account SET commands = ?", JSON.stringify(modes(Object.fromEntries(on.map((name) => [name, "allow"])))));
       });
     }
   }

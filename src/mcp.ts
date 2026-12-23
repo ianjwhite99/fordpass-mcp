@@ -84,11 +84,15 @@ const FORM = "approval";
 /**
  * The answer in a repeated call. The button is the answer: only "accept" is a yes. The question has no fields,
  * so an "accept" with something filled in belongs to another question, such as an older one where that could be a no.
+ * Content that isn't an object, null included, is not a yes either.
  */
 function readAnswer(responses: unknown): Answer {
   const response = isObject(responses) ? responses[FORM] : undefined;
   if (!isObject(response)) return null;
-  if (response["action"] === "accept") return Object.keys(response["content"] ?? {}).length === 0 ? "yes" : "no";
+  if (response["action"] === "accept") {
+    const content = response["content"];
+    return content === undefined || (isObject(content) && Object.keys(content).length === 0) ? "yes" : "no";
+  }
   return response["action"] === "cancel" ? "none" : "no";
 }
 

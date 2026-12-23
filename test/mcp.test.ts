@@ -85,6 +85,8 @@ it("a question goes to the app, and only the app's answer comes back", async () 
     [{ action: "accept" }, "yes"],
     [{ action: "accept", content: { answer: "No" } }, "no"],
     [{ action: "accept", content: "No" }, "no"],
+    // Not a form's content, so not a yes, though it has no keys either.
+    ...[null, false, true, 0, "", []].map((content): [unknown, Answer] => [{ action: "accept", content }, "no"]),
     [{ action: "decline" }, "no"],
     [{ action: "decline", content: {} }, "no"],
     [{ action: "something" }, "no"],

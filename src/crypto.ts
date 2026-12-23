@@ -8,7 +8,8 @@ function base64url(bytes: Uint8Array): string {
   return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
 }
 
-function fromBase64(text: string): Uint8Array<ArrayBuffer> {
+/** Takes base64url too. Throws for anything else. */
+export function fromBase64(text: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 }
 
@@ -29,15 +30,15 @@ export function sameText(a: string, b: string): boolean {
 }
 
 /**
- * AES-256-GCM under a key derived for one user and one purpose. A sealed value moved to another user
- * or purpose does not open. `key` is any long random text: HKDF makes the real keys from it.
+ * AES-256-GCM under a key derived for one owner and one purpose. A sealed value moved to another owner
+ * or purpose does not open. The owner is a user's id, or a fixed name for what belongs to no user yet. `key` is any long random text: HKDF makes the real keys from it.
  */
 export class Vault {
-  constructor(private readonly key: string, private readonly userId: string) {}
+  constructor(private readonly key: string, private readonly owner: string) {}
 
   private async derive(purpose: string): Promise<CryptoKey> {
     const master = await crypto.subtle.importKey("raw", utf8.encode(this.key.trim()), "HKDF", false, ["deriveKey"]);
-    const info = utf8.encode(`fordpass-mcp/v1/${purpose}/${this.userId}`);
+    const info = utf8.encode(`fordpass-mcp/v1/${purpose}/${this.owner}`);
     return crypto.subtle.deriveKey(
       { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info },
       master, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"],

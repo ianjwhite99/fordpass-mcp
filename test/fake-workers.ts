@@ -26,6 +26,7 @@ export function fakeState(id: string) {
   };
   return {
     id: { toString: () => id },
+    blockConcurrencyWhile: (f: () => Promise<unknown>) => f(),
     waitUntil: (p: Promise<unknown>) => void background.push(p),
     background,
     storage: {

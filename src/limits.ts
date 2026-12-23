@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
+import { PENDING_MAX_AGE_S } from "./ford/auth";
 
 const HOUR_S = 3600;
 const DAY_S = 86_400;
@@ -16,14 +17,14 @@ export interface Limit {
  * plan's daily quotas, and each network's share is well below them.
  */
 export const LIMITS = {
-  login: (from: string): Limit[] => [{ key: `login/${from}`, max: 20, windowS: 900 }],
-  join: (from: string): Limit[] => [
-    { key: `join/hour/${from}`, max: 5, windowS: HOUR_S },
-    { key: `join/day/${from}`, max: 10, windowS: DAY_S },
-    { key: "join", max: 100, windowS: DAY_S },
+  /** Tries to finish a Ford sign-in. Strangers must not get this server blocked by Ford. */
+  ford: (from: string): Limit[] => [
+    { key: `ford/hour/${from}`, max: 20, windowS: HOUR_S },
+    { key: `ford/day/${from}`, max: 50, windowS: DAY_S },
+    { key: "ford", max: 300, windowS: DAY_S },
   ],
-  /** Someone with many accounts here must not get this server blocked by Ford. */
-  ford: (from: string): Limit[] => [{ key: `ford/${from}`, max: 20, windowS: HOUR_S }],
+  /** Ford sees each login code once, however often or fast its link is sent here. `state` is the hash of the link's. */
+  link: (state: string): Limit[] => [{ key: `link/${state}`, max: 1, windowS: PENDING_MAX_AGE_S }],
   register: (from: string): Limit[] => [
     { key: `register/hour/${from}`, max: 20, windowS: HOUR_S },
     { key: `register/day/${from}`, max: 50, windowS: DAY_S },
@@ -32,7 +33,7 @@ export const LIMITS = {
   /**
    * `grant` is the existing connection that the request is about, or null. A normal agent renews its
    * access about 6 times a day. The total counts only requests about no connection. Connected agents
-   * have none, because anyone can sign up and connect enough agents to use it up for everyone.
+   * have none, because one user could connect enough agents to use it up for everyone.
    */
   token: (from: string, grant: string | null): Limit[] => [
     { key: `token/${from}`, max: 300, windowS: 600 },

@@ -64,7 +64,7 @@ function commandBody(c: Command): string {
 export class FordApi {
   constructor(
     private readonly net: Net,
-    private readonly auth: Pick<FordAuth, "session">,
+    private readonly auth: Pick<FordAuth, "session" | "endSession">,
     /** Counts one refresh of a vehicle, or throws when it has had too many. */
     private readonly countRefresh: (vin: string) => void,
     /** Unix milliseconds. */
@@ -93,12 +93,15 @@ export class FordApi {
   /**
    * Runs `call`, and once more with refreshed tokens if it returns null, which stands for HTTP 401.
    * Ford did nothing with a request it answered that way, so repeating even a command is safe.
+   * A second 401 ends the session: otherwise every later call would send Ford tokens it refuses, and refresh them.
    */
   private async authorized<T>(call: (s: Session) => Promise<T | null>): Promise<T> {
     const first = await call(await this.auth.session(false));
     if (first !== null) return first;
-    const second = await call(await this.auth.session(true));
+    const renewed = await this.auth.session(true);
+    const second = await call(renewed);
     if (second !== null) return second;
+    if (!(await this.auth.endSession(renewed))) throw new FordError("unavailable", "the Ford sign-in was renewed while this ran; try again");
     throw new FordError("sign_in", "Ford refused a sign-in that was just refreshed (HTTP 401); sign in to Ford again");
   }
 

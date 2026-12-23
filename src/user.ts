@@ -1,14 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
-import { randomText, sameText, sha256, Vault } from "./crypto";
+import { randomText, sha256, Vault } from "./crypto";
 import type { Env } from "./env";
 import { type Command, FordApi, isVin, type Vehicle } from "./ford/api";
-import { begin, FordAuth, FordError, Mutex, type Pending, PENDING_MAX_AGE_S, type Tokens } from "./ford/auth";
-import { FetchNet, testUrl } from "./ford/net";
+import { FordAuth, FordError, Mutex, sentence, type Tokens } from "./ford/auth";
+import { FetchNet } from "./ford/net";
+import { findRegion } from "./ford/regions";
 import type { Reply } from "./mcp";
 import { COMMANDS, findCommand, READ_TOOLS, type Tool } from "./tools";
 
 const DAY_S = 86_400;
-const SESSION_S = 30 * DAY_S;
+/** How long a browser stays signed in. */
+export const SESSION_S = 30 * DAY_S;
 /** An approval given later than this may no longer be about the situation the user saw. */
 export const APPROVAL_MAX_AGE_S = 300;
 /** Longer than any command can run, so one that is still "running" by then was cut off. */
@@ -58,9 +60,6 @@ export interface Account {
 
 const nowS = (): number => Math.floor(Date.now() / 1000);
 
-/** `why` as a sentence: a capital first and a full stop last. */
-const sentence = (why: string): string => `${why.charAt(0).toUpperCase()}${why.slice(1)}${why.endsWith(".") ? "" : "."}`;
-
 const ok = (text: string): Reply => ({ text, isError: false });
 const refuse = (text: string): Reply => ({ text, isError: true });
 
@@ -68,7 +67,7 @@ const refuse = (text: string): Reply => ({ text, isError: true });
  * Everything about one user, in one object that no other user's requests can reach.
  *
  * The `agent...` methods are all that an agent's token leads to. The rest are for the website, and
- * apart from `create`, `login` and `destroy` they need the secret from the browser's session cookie.
+ * apart from `signIn` and `destroy` they need the secret from the browser's session cookie.
  */
 export class User extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -78,6 +77,15 @@ export class User extends DurableObject<Env> {
   private readonly auth = new FordAuth(this.net, { load: () => this.loadTokens(), save: (t) => this.saveTokens(t) }, this.fordLock, nowS);
   private readonly api = new FordApi(this.net, this.auth, (vin) => this.countRefresh(vin));
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // Accounts made before Ford became the only sign-in had a key instead, and nothing says whose they are.
+    // Nobody could sign in to one again, not even to delete it, so it goes, along with its Ford tokens.
+    if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE name = 'account' AND sql LIKE '%key_hash%'").toArray().length > 0) {
+      void ctx.blockConcurrencyWhile(() => ctx.storage.deleteAll());
+    }
+  }
+
   // ---- Storage
 
   /** Tables exist only for accounts that exist, so a stray request leaves nothing behind. */
@@ -85,9 +93,9 @@ export class User extends DurableObject<Env> {
     return this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'account'").toArray().length > 0;
   }
 
-  /** `ford_tokens` and `ford_pending` are encrypted. */
-  private row(): { key_hash: string; commands: string; ford_tokens: string | null; ford_pending: string | null; pending_session: string | null } {
-    return this.sql.exec<ReturnType<User["row"]>>("SELECT key_hash, commands, ford_tokens, ford_pending, pending_session FROM account").one();
+  /** `ford_tokens` is encrypted. */
+  private row(): { commands: string; ford_tokens: string | null } {
+    return this.sql.exec<ReturnType<User["row"]>>("SELECT commands, ford_tokens FROM account").one();
   }
 
   private async loadTokens(): Promise<Tokens | null> {
@@ -121,16 +129,11 @@ export class User extends DurableObject<Env> {
 
   // ---- Account and browser sessions
 
-  /** Makes the account and returns its key, which is shown once: only its hash is kept. */
-  async create(): Promise<string> {
-    const secret = randomText(32);
-    const hash = await sha256(secret);
-    if (this.exists()) throw new Error("the account exists");
+  private create(): void {
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(`
         CREATE TABLE account (
-          key_hash TEXT NOT NULL, commands TEXT NOT NULL DEFAULT '[]', ford_tokens TEXT, ford_region TEXT NOT NULL DEFAULT '',
-          ford_ended INTEGER NOT NULL DEFAULT 0, ford_pending TEXT, pending_session TEXT
+          commands TEXT NOT NULL DEFAULT '[]', ford_tokens TEXT, ford_region TEXT NOT NULL DEFAULT '', ford_ended INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE sessions (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
         CREATE TABLE agents (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, name TEXT NOT NULL, host TEXT NOT NULL, connected_at INTEGER NOT NULL, used_at INTEGER NOT NULL);
@@ -141,24 +144,35 @@ export class User extends DurableObject<Env> {
         CREATE TABLE vehicles (vin TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE uses (kind TEXT NOT NULL, at INTEGER NOT NULL);
       `);
-      this.sql.exec("INSERT INTO account (key_hash) VALUES (?)", hash);
+      this.sql.exec("INSERT INTO account DEFAULT VALUES");
     });
-    return this.keyText(secret);
   }
 
-  private keyText(secret: string): string {
-    return `fpk_${this.ctx.id.toString()}_${secret}`;
-  }
-
-  /** Returns a session secret, or null when the key is wrong. */
-  async login(keySecret: string): Promise<string | null> {
-    const hash = await sha256(keySecret);
-    if (!this.exists() || !sameText(this.row().key_hash, hash)) return null;
+  /**
+   * Signs a browser in, and makes the account the first time. The caller has checked with Ford that this
+   * object's user just signed in there; `idp` is Ford's proof of it. Returns a session secret, or why not.
+   */
+  async signIn(region: string, idp: string): Promise<{ secret: string } | { problem: string }> {
+    const home = findRegion(region);
+    if (!home) throw new Error("no such region");
     const secret = randomText(32);
-    const sessionHash = await sha256(secret);
-    this.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", nowS());
-    this.sql.exec("INSERT INTO sessions (hash, expires_at) VALUES (?, ?)", sessionHash, nowS() + SESSION_S);
-    return secret;
+    const hash = await sha256(secret);
+    try {
+      // Behind the lock, so that a refresh in progress can't put the old tokens back.
+      await this.fordLock.run(async () => {
+        if (this.exists() && !this.allow("sign_in", SIGN_INS_AN_HOUR, 3600)) throw new FordError("refused", "too many sign-ins in an hour; try again later");
+        const tokens = await this.auth.firstTokens(home, idp);
+        if (!this.exists()) this.create();
+        await this.saveTokens(tokens);
+        this.sql.exec("DELETE FROM vehicles");
+        this.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", nowS());
+        this.sql.exec("INSERT INTO sessions (hash, expires_at) VALUES (?, ?)", hash, nowS() + SESSION_S);
+      });
+      return { secret };
+    } catch (e) {
+      if (e instanceof FordError) return { problem: sentence(e.why) };
+      throw e;
+    }
   }
 
   /** The hash of a valid session secret. Throws for any other, since the caller checks `hasSession` first. */
@@ -174,18 +188,11 @@ export class User extends DurableObject<Env> {
     return this.session(secret).then(() => true, () => false);
   }
 
-  async logout(secret: string): Promise<void> {
+  /** Signs this browser out, or every browser. */
+  async logout(secret: string, everywhere = false): Promise<void> {
     const hash = await this.session(secret);
-    this.sql.exec("DELETE FROM sessions WHERE hash = ?", hash);
-  }
-
-  /** Replaces the account key and signs every other browser out. */
-  async newKey(secret: string): Promise<string> {
-    const session = await this.session(secret);
-    const key = randomText(32);
-    this.sql.exec("UPDATE account SET key_hash = ?", await sha256(key));
-    this.sql.exec("DELETE FROM sessions WHERE hash != ?", session);
-    return this.keyText(key);
+    if (everywhere) this.sql.exec("DELETE FROM sessions");
+    else this.sql.exec("DELETE FROM sessions WHERE hash = ?", hash);
   }
 
   async account(secret: string): Promise<Account> {
@@ -211,63 +218,11 @@ export class User extends DurableObject<Env> {
     await this.fordLock.run(() => this.ctx.storage.deleteAll());
   }
 
-  // ---- Ford account
-
-  /** Starts a sign-in that only this browser can finish. Returns why not, or null. */
-  async fordStart(secret: string, region: string): Promise<string | null> {
-    const session = await this.session(secret);
-    if (!this.allow("sign_in", SIGN_INS_AN_HOUR, 3600)) return "Too many sign-ins in an hour. Try again later.";
-    try {
-      const sealed = await this.vault.seal("pending", await begin(region, nowS()));
-      this.sql.exec("UPDATE account SET ford_pending = ?, pending_session = ?", sealed, session);
-      return null;
-    } catch (e) {
-      if (e instanceof FordError) return sentence(e.why);
-      throw e;
-    }
-  }
-
-  /** The sign-in that this session started, with `sealed` as it is stored. */
-  private async pending(session: string): Promise<(Pending & { sealed: string }) | null> {
-    const { ford_pending, pending_session } = this.row();
-    if (!ford_pending || !pending_session || !sameText(pending_session, session)) return null;
-    const p = await this.vault.open<Pending>("pending", ford_pending);
-    if (p && nowS() - p.startedAt <= PENDING_MAX_AGE_S) return { ...p, sealed: ford_pending };
-    this.dropPending(ford_pending);
-    return null;
-  }
-
-  /** Leaves a sign-in alone that was started after the one in `sealed`. */
-  private dropPending(sealed: string): void {
-    this.sql.exec("UPDATE account SET ford_pending = NULL, pending_session = NULL WHERE ford_pending = ?", sealed);
-  }
-
-  /** The login link of the sign-in this browser started, or null. */
-  async fordPending(secret: string): Promise<{ url: string; region: string } | null> {
-    const p = await this.pending(await this.session(secret));
-    return p && { url: testUrl(this.env.FORD_TEST_SERVER ?? "", p.url), region: p.region };
-  }
-
-  /** Finishes a sign-in with the pasted link. Returns what went wrong, or null. */
-  async fordFinish(secret: string, link: string): Promise<string | null> {
-    const session = await this.session(secret);
-    if (!this.allow("sign_in", SIGN_INS_AN_HOUR, 3600)) return "Too many sign-ins in an hour. Try again later.";
-    try {
-      // Loaded only when it is this call's turn. Until then, another call may use up the sign-in, or the user may sign out.
-      const load = async () => ((await this.hasSession(secret)) ? this.pending(session) : null);
-      await this.auth.finish(load, link, (p) => this.dropPending(p.sealed));
-      this.sql.exec("DELETE FROM vehicles");
-      return null;
-    } catch (e) {
-      if (e instanceof FordError) return sentence(e.why);
-      throw e;
-    }
-  }
-
+  /** Removes Ford's tokens. The account and its agents stay, and work again after the next sign-in. */
   async fordDisconnect(secret: string): Promise<void> {
     await this.session(secret);
     await this.fordLock.run(async () => {
-      this.sql.exec("UPDATE account SET ford_pending = NULL, pending_session = NULL, ford_tokens = NULL, ford_region = '', ford_ended = 0");
+      this.sql.exec("UPDATE account SET ford_tokens = NULL, ford_region = '', ford_ended = 0");
       this.sql.exec("DELETE FROM vehicles");
     });
   }
@@ -412,16 +367,19 @@ export class User extends DurableObject<Env> {
     return found;
   }
 
-  /** The VIN to use: the one named, or the account's only vehicle. */
+  /**
+   * The VIN to use: the one named, or the account's only vehicle. A named one has to be in the garage, because Ford
+   * may answer 401 for someone else's vehicle, which would end this user's session.
+   */
   private async pickVin(named: string, counts: boolean): Promise<string> {
-    if (named) {
-      if (!isVin(named)) throw new FordError("refused", "`vin` must be 17 capital letters and digits");
-      if (counts) this.countRead();
-      return named;
-    }
+    if (named && !isVin(named)) throw new FordError("refused", "`vin` must be 17 capital letters and digits");
     let vins = this.sql.exec<{ vin: string }>("SELECT vin FROM vehicles").toArray().map((v) => v.vin);
     if (vins.length === 0) vins = (await this.readVehicles()).map((v) => v.vin);
     else if (counts) this.countRead();
+    if (named) {
+      if (!vins.includes(named)) throw new FordError("refused", "the account has no vehicle with that `vin`; list_vehicles shows the ones it has");
+      return named;
+    }
     const [only] = vins;
     if (vins.length !== 1 || !only) throw new FordError("refused", `the account has ${vins.length} vehicles, so name one with \`vin\`; list_vehicles shows them`);
     return only;

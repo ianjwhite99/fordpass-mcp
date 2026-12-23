@@ -2,14 +2,14 @@
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI agent read your Ford's status through your own FordPass account. It can also lock, unlock, remote start and so on, but only the commands you allow, and only after you approve each one.
 
-It is written in TypeScript, runs on Cloudflare Workers' free plan, and is open to anyone. People create an account and connect their own Ford account at `https://fordpass.dorne.dev`, and their AI agents connect to `https://fordpass.dorne.dev/mcp`.
+It is written in TypeScript, runs on Cloudflare Workers' free plan, and is open to anyone. People add `https://fordpass.dorne.dev/mcp` to their AI agent and sign in with their FordPass account. There is no other account or password.
 
 > [!WARNING]
-> **Whoever runs this holds access that can unlock and start other people's vehicles.** Anyone can sign up, so expect strangers among them. The site tells them this before they connect Ford.
+> **Whoever runs this holds access that can unlock and start other people's vehicles.** Anyone with a FordPass account can sign in, so expect strangers among them. The site tells them this before they do.
 >
 > **It uses Ford's private app API.** Ford can block it, or lock an account that uses it, which would lock its owner out of the FordPass app too.
 >
-> **It has only been tested against a mock of Ford's servers.** Nobody has checked whether Ford accepts requests from Cloudflare. Try your own account first.
+> **It has only been tested against a mock of Ford's servers.** Nobody has checked whether Ford accepts requests from Cloudflare, or whether its answer names the user in the way this server expects (see [Who is who](#who-is-who)). Try your own account first.
 
 ## Deploy
 
@@ -42,7 +42,7 @@ The site is now live, but it answers every request with "This server is not set 
 
 ### 2. Add the secret
 
-There is one, `TOKEN_KEY`, which encrypts Ford's tokens. Make it in a password manager: 64 random letters and digits. The server refuses anything under 32 characters. Keep it there, because Cloudflare never shows a secret again, and if you lose or change it, everyone has to connect Ford again. Don't paste it into a chat or commit it.
+There is one, `TOKEN_KEY`, which encrypts Ford's tokens. Make it in a password manager: 64 random letters and digits. The server refuses anything under 32 characters. Keep it there, because Cloudflare never shows a secret again, and if you lose or change it, everyone has to sign in with Ford again. Don't paste it into a chat or commit it.
 
 1. Open the `fordpass-mcp` Worker, then **Settings > Variables and Secrets > Add**. Don't use **Build variables and secrets**: the running Worker can't see those.
 2. Choose the type **Secret**, enter `TOKEN_KEY` as the name, and paste the value.
@@ -60,17 +60,18 @@ From then on, every merge to `main` is deployed.
 ### 4. Check it
 
 1. Open `https://fordpass.dorne.dev`. A certificate error in the first few minutes usually means that the certificate is still being issued.
-2. Select **Create account**, and go on as described under [Use](#use). Connect Ford from a computer.
+2. Add the MCP to your agent as described under [Use](#use), on a computer.
 3. Ask your agent for the vehicle's status, and check it before you turn on any command.
+4. If you can, sign in from a second browser with a different FordPass account, and check that its settings page doesn't show your agent.
 
-If connecting Ford or reading the status fails, stop. Trying again and again could get the Ford account locked.
+If signing in or reading the status fails, stop. Trying again and again could get the Ford account locked.
 
 ### If something goes wrong
 
 - **The build fails:** read its log in the Worker's **Deployments** tab, under **View build history**.
 - **"This server is not set up yet." doesn't go away:** `TOKEN_KEY` is missing or too short. The Worker's logs say so.
 - **A merge doesn't start a build:** check the production branch and the build watch paths.
-- **A release is bad:** roll back to the previous version under **Deployments**. This doesn't undo changes to stored data.
+- **A release is bad:** roll back to the previous version under **Deployments**. This doesn't undo changes to stored data. The versions that still had account keys can't read the accounts of later ones.
 - **You have to stop it now:** remove `fordpass.dorne.dev` under **Settings > Domains & Routes**. The next deploy would add it back, so disconnect the repository under **Settings > Build** too. There is no way to remove just one person.
 
 To use another domain, change `routes` and `PUBLIC_ORIGIN` in `wrangler.jsonc`. For another Cloudflare account, create a KV namespace there and put its ID in `kv_namespaces`.
@@ -81,15 +82,21 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 
 ## Use
 
-1. Open the site and select **Create account**. Save the account key it shows: it is the only way to sign in from another browser. If you lose it, create a new account. If a browser is still signed in to the old one, delete that account there, or replace its key.
-2. Connect Ford. You sign in on Ford's own page, on a computer, and paste the link it ends at.
-3. Add the address to your agent and approve it in the browser. For Claude Code:
+1. Add the address to your agent. For Claude Code:
 
    ```sh
    claude mcp add --transport http fordpass https://fordpass.dorne.dev/mcp
    ```
 
-4. Commands are off. Tick the ones agents may ask for on the settings page.
+2. The agent opens a page in your browser. Sign in there on Ford's own site, and paste the link it ends at, which starts with `fordapp://`. This takes a computer, because the link can only be copied from the browser's developer tools.
+3. Approve the agent on the page that follows.
+4. Commands are off. Tick the ones agents may ask for on the settings page, `https://fordpass.dorne.dev`.
+
+A browser stays signed in for 30 days, so another agent on the same computer only needs step 3. In another browser, sign in with the same FordPass account and you reach the same settings, agents and commands. Approving a command also takes a browser that is signed in, so in practice a computer, not a phone.
+
+### Accounts from before
+
+Earlier versions had an account key. Those accounts can't be matched to a Ford user, so they are not carried over. After the update, an agent that was connected to one gets "unauthorized" the next time it is used, and that erases the old account, with its Ford tokens, settings and history. Connect the agent again and sign in with Ford, then tick your commands again. The Ford account and the vehicle aren't affected. The data of an old account that nothing ever contacts again stays, with its Ford tokens encrypted.
 
 ## Tools
 
@@ -110,14 +117,20 @@ Everything from `lock_vehicle` down is a command.
 ## How it stays safe
 
 - **Approval.** A command tool only returns a link. The command is sent when its user, signed in on the website, presses "Allow once" within 5 minutes. Agents can't do that with their token. MCP's own way of asking (elicitation) isn't used, because the answer would come through the agent's client, which could make it up.
-- **Its limit.** An agent that controls your signed-in browser, or knows your account key, can do whatever you can.
+- **Its limit.** An agent that controls your signed-in browser can do whatever you can. So can anyone who can sign in to your FordPass account, and people who share one share the account here.
 - **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. Whoever runs the server has `TOKEN_KEY` and could decrypt them.
 - **Each user** has a separate Durable Object. An agent's token leads to one user's object only.
-- **Disconnecting** an agent takes effect at once, and so does deleting an account.
+- **Disconnecting** an agent takes effect at once, and so does deleting an account. "Sign out in every browser" on the settings page ends all sessions.
 - **Each command is sent once.** If no answer comes back, the result is reported as unknown.
 - **Text from Ford** is reduced to known words, numbers and short labels marked as untrusted.
 
 What is stored besides the tokens: vehicle names and VINs, connected agents, and each user's last 50 commands. Vehicle status, including location, isn't stored. These other data aren't encrypted by this server.
+
+### Who is who
+
+An account belongs to a user id in Ford's directory. The server gets it from Ford's login service, in the answer to the login code, and uses nothing that was typed or pasted. The pasted link only carries the code. It works only in the browser that started the sign-in, which holds the PKCE verifier and `state` in an encrypted cookie, and the server sends each code to Ford once.
+
+The id is the `oid` of the ID token, or `sub` when `oid` holds no id. Microsoft documents both for the sign-in service that Ford uses, but nobody has seen Ford's real answer yet. If it has no such id, was meant for another app, or has expired, nobody is signed in and nothing is stored. The page then says "Ford didn't say clearly who signed in", with the reason. Don't try again in that case: the code in `src/ford/auth.ts` has to change first.
 
 ## Limits
 
@@ -126,10 +139,7 @@ What is stored besides the tokens: vehicle names and VINs, connected agents, and
 | Reading vehicle data | 30 an hour per user |
 | Asking for commands | 20 an hour per user, 5 waiting at a time |
 | `refresh_vehicle` | 24 a day per vehicle |
-| Ford sign-in | 10 starts and tries an hour per user |
-| Finishing a Ford sign-in | 20 an hour per network |
-| New accounts | 5 an hour and 10 a day per network, 100 a day in total |
-| Signing in with an account key | 20 tries in 15 minutes per network |
+| Ford sign-ins | 20 an hour and 50 a day per network, 300 a day in total, 10 an hour per Ford account |
 | New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
 | Pages that ask whether to connect an agent | 20 an hour and 40 a day per user, 200 a day in total |
 | Token requests | 300 in 10 minutes and 600 a day per network, 40 a day per connected agent |
@@ -137,7 +147,7 @@ What is stored besides the tokens: vehicle names and VINs, connected agents, and
 
 A network is one IPv4 address, or one IPv6 /64. Past a limit, the server answers with status 429 and says when to try again. The numbers are in `src/limits.ts`.
 
-Someone with many addresses could use up a day's new accounts, registrations or token requests for unknown agents, so that nobody new can join or connect an agent that day. Agents already connected keep working, because their token requests don't count toward that total. A request that is refused for its limit is not counted and writes nothing.
+Someone with many addresses could use up a day's Ford sign-ins, registrations or token requests for unknown agents, so that nobody can sign in or connect a new agent that day. Agents already connected keep working, because their token requests don't count toward that total. A request that is refused for its limit is not counted and writes nothing.
 
 Requests are also limited in size: 64 KB for `/mcp` and the website's forms, and 16 KB for registrations and token requests. Anything longer gets status 413.
 
@@ -166,6 +176,7 @@ None of them contacts Ford or needs a Cloudflare account.
 | `src/mcp.ts`, `src/tools.ts` | MCP protocol and tool list |
 | `src/user.ts` | One user's account, agents, command requests and tokens |
 | `src/limits.ts`, `src/body.ts` | Rate and size limits for what anyone can reach |
+| `src/signin.ts` | Signing in with Ford, up to knowing who it is |
 | `src/web.ts`, `src/html.ts` | The website |
 | `src/ford/` | Ford's sign-in and vehicle API |
 

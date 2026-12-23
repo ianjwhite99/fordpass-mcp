@@ -487,7 +487,9 @@ it("a flood of token requests stops writing, and connected agents go on", async 
   }
   later(600);
   let before = limiterWrites();
-  const refused = await token(flood);
+  const reads = vi.spyOn(env.OAUTH_KV, "get");
+  const refused = await token({ ...flood, refresh_token: agent.refresh_token });
+  expect(reads).not.toHaveBeenCalled();
   expect([refused.status, Number(refused.headers.get("Retry-After")) > 3600]).toEqual([429, true]);
   expect(limiterWrites()).toBe(before);
   // All networks: 2,000 a day.
@@ -723,6 +725,19 @@ it("an agent of an account from before is told to connect again, and can't renew
   expect((await browser.get("/")).text).toContain("<h1>Sign in with Ford");
   await signIn(browser, "alice");
   expect((await rpc((await connect(browser)).access_token, "tools/list")).status).toBe(200);
+});
+
+it("an agent's key is stored nowhere in the clear", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const browser = await join();
+  const added = vi.spyOn(User.prototype, "addAgent");
+  const { access_token } = await connect(browser);
+  const { id, key } = await (added.mock.results[0]!.value as ReturnType<User["addAgent"]>);
+  expect(await tool(access_token, "list_vehicles")).toContain("NFA00001");
+  const kept = JSON.stringify([...kv.items]);
+  expect(kept).toContain(id);
+  expect(kept).not.toContain(key);
+  expect(kept).not.toContain(access_token);
 });
 
 it("each person and each agent reaches only one account", async () => {

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { sha256, Vault } from "../src/crypto";
 import { type Command, FordApi, isVin } from "../src/ford/api";
-import { begin, codeFrom, FordAuth, FordError, Mutex, redeemCode, type Tokens } from "../src/ford/auth";
+import { firstTokens, begin, codeFrom, FordAuth, FordError, Mutex, redeemCode, type Tokens } from "../src/ford/auth";
 import { form, NetError, testUrl } from "../src/ford/net";
 import { label, Snapshot } from "../src/ford/snapshot";
 import { REGIONS } from "../src/ford/regions";
@@ -144,11 +144,11 @@ describe("sign-in", () => {
 
   it("gets the first tokens, and the vehicle service's only when they are needed", async () => {
     net.on("b2c-access-token", [200, { access_token: "SECRETa", refresh_token: "SECRETb", expires_in: "1800" }]);
-    const t = await auth.firstTokens(REGIONS[0]!, "SECRETidp");
+    const t = await firstTokens(net, REGIONS[0]!, "SECRETidp", now);
     expect(t).toMatchObject({ region: "usa", ford: "SECRETa", fordRefresh: "SECRETb", fordExpiresAt: NOW + 1800, autonomic: "", ended: false });
     expect(net.sent.map((r) => r.body)).toEqual(['{"idpToken":"SECRETidp"}']);
     net.on("b2c-access-token", [500, {}]);
-    expect(await why(auth.firstTokens(REGIONS[0]!, "SECRETidp"))).toBe("unavailable: Ford gave no token (HTTP 500)");
+    expect(await why(firstTokens(net, REGIONS[0]!, "SECRETidp", now))).toBe("unavailable: Ford gave no token (HTTP 500)");
   });
 });
 

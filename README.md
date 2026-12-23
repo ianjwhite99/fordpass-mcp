@@ -69,18 +69,21 @@ For a limit that holds for every agent, open your server's address in a browser 
 
 ## Security
 
-Whoever runs a server holds access that can unlock and start the vehicles of everyone who signs in to it. Sign in only to a server whose owner you trust, or run your own.
+Whoever runs a server could change it so that it takes over the vehicles of everyone who uses it. Sign in only to a server whose owner you trust, or run your own.
 
-- Ford's tokens are encrypted, with a separate key for each user, and are sent only to Ford and its vehicle service.
+- Whoever runs the server can't decrypt the saved Ford tokens. The key is held only by the user's signed-in browsers and connected agents. You still have to trust them to run this code unchanged, because the server uses a token in the clear while it talks to Ford.
+- Ford's tokens are sent only to Ford and its vehicle service.
 - Each user's data is kept apart from every other user's.
 - You can disconnect an agent, disconnect Ford or delete your data at any time.
 - Vehicle status, including location, is never stored.
+
+Every server shows the code it was built from at `/source`, and anyone can `git clone` it from there.
 
 [How it works](docs/how-it-works.md) covers the design and its limits. To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Develop
 
-You need Node 24 or newer.
+You need Node 24 or newer, and Git.
 
 ```sh
 npm ci
@@ -96,10 +99,12 @@ None of these contacts Ford or needs a Cloudflare account.
 |---|---|
 | `src/index.ts`, `src/env.ts` | Entry point, OAuth setup, settings check |
 | `src/mcp.ts`, `src/tools.ts` | MCP protocol and tool list |
+| `src/crypto.ts` | Encryption, and who can open what |
 | `src/user.ts` | One user's account, agents, commands and tokens |
 | `src/limits.ts`, `src/body.ts` | Rate and size limits |
 | `src/signin.ts` | Signing in with Ford |
 | `src/web.ts`, `src/html.ts` | The website |
+| `src/source.ts`, `scripts/publish-source.mjs` | The source code pages and the copy for `git clone` |
 | `src/ford/` | Ford's sign-in and vehicle service |
 
 ## Credits and license

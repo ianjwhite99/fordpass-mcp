@@ -177,13 +177,14 @@ export class FordApi {
   }
 
   private async attempt(s: Session, vin: string, c: Command, stopped: () => string | null): Promise<Outcome | null> {
-    // Nothing awaits between this and the request.
+    // Nothing awaits between the last of these and the request.
     const check = (): void => {
       const why = stopped();
       if (why !== null) throw new FordError("refused", why);
     };
+    // Asked here too, so that a command that was stopped doesn't even open a connection.
+    check();
     if (c === "horn_and_lights") {
-      check();
       return this.dispatch(s, vin, c, null);
     }
     // Opened first, so the answer can't arrive before anyone listens.

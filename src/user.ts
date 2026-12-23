@@ -1,8 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
-import { randomText, sha256, Vault } from "./crypto";
-import type { Env } from "./env";
+import { type Holder, newHolder, openAs, randomText, sealFor, sha256, Vault } from "./crypto";
+import type { AgentAccess, Env } from "./env";
 import { type Command, FordApi, isVin, type Vehicle } from "./ford/api";
-import { FordAuth, FordError, Mutex, sentence, type Tokens } from "./ford/auth";
+import { firstTokens, FordAuth, FordError, Mutex, sentence, type Tokens } from "./ford/auth";
 import { FetchNet } from "./ford/net";
 import { findRegion } from "./ford/regions";
 import type { Answer, Question, Reply } from "./mcp";
@@ -73,6 +73,12 @@ const APPROVAL_COLUMN = "approval TEXT NOT NULL DEFAULT ''";
 /** Its being there says that "ask" was changed to "allow" in an account from before. */
 const ALLOWED_COLUMN = "allowed_once INTEGER NOT NULL DEFAULT 1";
 
+/**
+ * Who can open Ford's tokens: a browser by the hash of its session's secret, an agent by its id. `data_key` is the key
+ * to the tokens, encrypted for this holder, or null while Ford isn't connected.
+ */
+const HOLDERS_TABLE = "CREATE TABLE holders (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, private_key TEXT NOT NULL, data_key TEXT);";
+
 const nowS = (): number => Math.floor(Date.now() / 1000);
 
 const ok = (text: string): Reply => ({ text, isError: false });
@@ -83,6 +89,10 @@ const refuse = (text: string): Reply => ({ text, isError: true });
  *
  * The `agent...` methods are all that an agent's token leads to. The rest are for the website, and
  * apart from `signIn` and `destroy` they need the secret from the browser's session cookie.
+ *
+ * Ford's tokens are encrypted with a random data key, and that key is stored only encrypted for each signed-in browser
+ * and each agent. Opening it takes the secret from a browser's cookie or an agent's token, and only hashes of those are
+ * stored. So what is stored here, even together with TOKEN_KEY, doesn't open the tokens.
  */
 export class User extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -91,10 +101,8 @@ export class User extends DurableObject<Env> {
   private readonly running = new Map<string, Promise<void>>();
   /** Those of them that must not be sent any more, because the user disconnected Ford or deleted the account. */
   private readonly halted = new Set<string>();
-  private readonly vault = new Vault(this.env.TOKEN_KEY, this.ctx.id.toString());
+  private readonly id = this.ctx.id.toString();
   private readonly net = new FetchNet(this.env.FORD_TEST_SERVER);
-  private readonly auth = new FordAuth(this.net, { load: () => this.loadTokens(), save: (t) => this.saveTokens(t) }, this.fordLock, nowS);
-  private readonly api = new FordApi(this.net, this.auth, (vin) => this.countRefresh(vin));
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -114,6 +122,15 @@ export class User extends DurableObject<Env> {
         const on = Array.isArray(saved) ? saved : Object.entries(modes(saved)).filter(([, mode]) => mode !== "off").map(([name]) => name);
         this.sql.exec("UPDATE account SET commands = ?", JSON.stringify(modes(Object.fromEntries(on.map((name) => [name, "allow"])))));
       });
+      // Before there were holders, TOKEN_KEY alone opened Ford's tokens. No browser or agent from then has a key, so they
+      // all end, and the user signs in and connects again. The choices for the commands and the history stay.
+      ctx.storage.transactionSync(() => {
+        if (this.sql.exec("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'holders'").toArray().length > 0) return;
+        this.sql.exec(HOLDERS_TABLE);
+        this.sql.exec("DELETE FROM sessions");
+        this.sql.exec("DELETE FROM agents");
+        this.forgetFord();
+      });
     }
   }
 
@@ -131,19 +148,71 @@ export class User extends DurableObject<Env> {
     return true;
   }
 
-  /** `ford_tokens` is encrypted. */
+  /** `ford_tokens` is encrypted with the data key. */
   private row(): { commands: string; ford_tokens: string | null } {
     return this.sql.exec<ReturnType<User["row"]>>("SELECT commands, ford_tokens FROM account").one();
   }
 
-  private async loadTokens(): Promise<Tokens | null> {
-    const sealed = this.exists() ? this.row().ford_tokens : null;
-    return sealed ? this.vault.open<Tokens>("tokens", sealed) : null;
+  /** Opens what the data key encrypts. TOKEN_KEY is needed too, so a stolen agent's token and a copy of the storage aren't enough. */
+  private vault(dataKey: string): Vault {
+    return new Vault(`${this.env.TOKEN_KEY.trim()}/${dataKey}`, this.id);
   }
 
-  private async saveTokens(t: Tokens): Promise<void> {
-    const sealed = await this.vault.seal("tokens", t);
+  /** Ford's tokens and the key they are encrypted with. Null when there are none, or `key` is not the secret of the holder `id`. */
+  private async openTokens({ id, key }: AgentAccess): Promise<{ dataKey: string; tokens: Tokens } | null> {
+    // Both are read at once, because a new sign-in replaces both.
+    const sealed = this.exists() ? this.row().ford_tokens : null;
+    const holder = sealed === null ? undefined : this.holder(id);
+    if (sealed === null || !holder?.dataKey) return null;
+    const dataKey = await openAs(holder, key, this.id, holder.dataKey);
+    const tokens = dataKey === null ? null : await this.vault(dataKey).open<Tokens>("tokens", sealed);
+    return dataKey === null || tokens === null ? null : { dataKey, tokens };
+  }
+
+  private async saveTokens(dataKey: string, t: Tokens): Promise<void> {
+    const sealed = await this.vault(dataKey).seal("tokens", t);
     this.sql.exec("UPDATE account SET ford_tokens = ?, ford_region = ?, ford_ended = ?", sealed, t.region, t.ended ? 1 : 0);
+  }
+
+  /** Ford, with the tokens that this agent's key opens. */
+  private ford(agent: AgentAccess): FordApi {
+    let dataKey = "";
+    const auth = new FordAuth(this.net, {
+      load: async () => {
+        const opened = await this.openTokens(agent);
+        dataKey = opened?.dataKey ?? "";
+        return opened?.tokens ?? null;
+      },
+      // The key from `load`, which can't have changed: both run behind the lock, as a sign-in does. Looking it up again
+      // would lose the new tokens, and with them everyone's session, if this agent was disconnected meanwhile.
+      save: (t) => this.saveTokens(dataKey, t),
+    }, this.fordLock, nowS);
+    return new FordApi(this.net, auth, (vin) => this.countRefresh(vin));
+  }
+
+  /** `id`: an agent's id, or the hash of a session's secret. */
+  private holder(id: string): (Holder & { dataKey: string | null }) | undefined {
+    return this.sql.exec<{ publicKey: string; privateKey: string; dataKey: string | null }>(
+      "SELECT public_key AS publicKey, private_key AS privateKey, data_key AS dataKey FROM holders WHERE id = ?", id,
+    ).toArray()[0];
+  }
+
+  private addHolder(id: string, h: Holder, dataKey: string | null): void {
+    this.sql.exec("INSERT INTO holders (id, public_key, private_key, data_key) VALUES (?, ?, ?, ?)", id, h.publicKey, h.privateKey, dataKey);
+  }
+
+  /** After browsers or agents were removed. */
+  private dropOldHolders(): void {
+    this.sql.exec("DELETE FROM holders WHERE id NOT IN (SELECT hash FROM sessions UNION ALL SELECT id FROM agents)");
+  }
+
+  /** Removes Ford's tokens with every copy of their key, and declines what is waiting. */
+  private forgetFord(): void {
+    this.sql.exec("UPDATE account SET ford_tokens = NULL, ford_region = '', ford_ended = 0");
+    this.sql.exec("UPDATE holders SET data_key = NULL");
+    this.dropOldHolders();
+    this.sql.exec("DELETE FROM vehicles");
+    this.sql.exec(`UPDATE requests SET state = 'declined' WHERE state IN ${WAITING}`);
   }
 
   /** Counts one use of `kind`. False once it was used `max` times within `windowS` seconds. */
@@ -182,6 +251,7 @@ export class User extends DurableObject<Env> {
         );
         CREATE TABLE vehicles (vin TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE uses (kind TEXT NOT NULL, at INTEGER NOT NULL);
+        ${HOLDERS_TABLE}
       `);
       this.sql.exec("INSERT INTO account (commands) VALUES (?)", ALL_ALLOWED);
     });
@@ -200,12 +270,25 @@ export class User extends DurableObject<Env> {
       // Behind the lock, so that a refresh in progress can't put the old tokens back.
       await this.fordLock.run(async () => {
         if (this.exists() && !this.allow("sign_in", SIGN_INS_AN_HOUR, 3600)) throw new FordError("refused", "too many sign-ins in an hour; try again later");
-        const tokens = await this.auth.firstTokens(home, idp);
+        const tokens = await firstTokens(this.net, home, idp, nowS());
+        // This browser can't open the key that was used so far, so there is a new one. The other browsers and the agents
+        // go on, because encrypting it for them takes only their public keys.
+        const dataKey = randomText(32);
+        const holder = await newHolder(secret, this.id);
+        const mine = await sealFor(holder.publicKey, this.id, dataKey);
         if (!this.exists()) this.create();
-        await this.saveTokens(tokens);
-        this.sql.exec("DELETE FROM vehicles");
         this.sql.exec("DELETE FROM sessions WHERE expires_at <= ?", nowS());
-        this.sql.exec("INSERT INTO sessions (hash, expires_at) VALUES (?, ?)", hash, nowS() + SESSION_S);
+        this.dropOldHolders();
+        const others = this.sql.exec<{ id: string; public_key: string }>("SELECT id, public_key FROM holders").toArray();
+        const copies = await Promise.all(others.map(async (o) => [o.id, await sealFor(o.public_key, this.id, dataKey)] as const));
+        const sealed = await this.vault(dataKey).seal("tokens", tokens);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("UPDATE account SET ford_tokens = ?, ford_region = ?, ford_ended = 0", sealed, tokens.region);
+          for (const [id, copy] of copies) this.sql.exec("UPDATE holders SET data_key = ? WHERE id = ?", copy, id);
+          this.addHolder(hash, holder, mine);
+          this.sql.exec("DELETE FROM vehicles");
+          this.sql.exec("INSERT INTO sessions (hash, expires_at) VALUES (?, ?)", hash, nowS() + SESSION_S);
+        });
       });
       return { secret };
     } catch (e) {
@@ -232,6 +315,7 @@ export class User extends DurableObject<Env> {
     const hash = await this.session(secret);
     if (everywhere) this.sql.exec("DELETE FROM sessions");
     else this.sql.exec("DELETE FROM sessions WHERE hash = ?", hash);
+    this.dropOldHolders();
   }
 
   async account(secret: string): Promise<Account> {
@@ -262,11 +346,7 @@ export class User extends DurableObject<Env> {
   async fordDisconnect(secret: string): Promise<void> {
     await this.session(secret);
     this.haltRunning();
-    await this.fordLock.run(async () => {
-      this.sql.exec("UPDATE account SET ford_tokens = NULL, ford_region = '', ford_ended = 0");
-      this.sql.exec("DELETE FROM vehicles");
-      this.sql.exec(`UPDATE requests SET state = 'declined' WHERE state IN ${WAITING}`);
-    });
+    await this.fordLock.run(async () => this.forgetFord());
   }
 
   // ---- Settings and agents
@@ -281,15 +361,29 @@ export class User extends DurableObject<Env> {
     }
   }
 
-  /** `replace`: this client has only one connection, so an earlier one of the same client ends. */
-  async addAgent(secret: string, clientId: string, name: string, host: string, replace: boolean): Promise<string> {
+  /**
+   * `replace`: this client has only one connection, so an earlier one of the same client ends. The browser passes the
+   * key to Ford's tokens on to the agent. What is returned goes into the agent's token and is not kept here.
+   */
+  async addAgent(secret: string, clientId: string, name: string, host: string, replace: boolean): Promise<AgentAccess> {
     await this.session(secret);
-    if (replace) {
-      for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM agents WHERE client_id = ?", clientId).toArray()) this.dropAgent(id);
-    }
-    const id = randomText(16);
-    this.sql.exec("INSERT INTO agents (id, client_id, name, host, connected_at, used_at) VALUES (?, ?, ?, ?, ?, 0)", id, clientId, name, host, nowS());
-    return id;
+    const agent = { id: randomText(16), key: randomText(32) };
+    const holder = await newHolder(agent.key, this.id);
+    // Behind the lock, so that a sign-in under way can't change the key in between.
+    await this.fordLock.run(async () => {
+      const opened = await this.openTokens({ id: await this.session(secret), key: secret });
+      const copy = opened && (await sealFor(holder.publicKey, this.id, opened.dataKey));
+      // The account may have been deleted, or the browser signed out, meanwhile.
+      await this.session(secret);
+      this.ctx.storage.transactionSync(() => {
+        if (replace) {
+          for (const { id } of this.sql.exec<{ id: string }>("SELECT id FROM agents WHERE client_id = ?", clientId).toArray()) this.dropAgent(id);
+        }
+        this.sql.exec("INSERT INTO agents (id, client_id, name, host, connected_at, used_at) VALUES (?, ?, ?, ?, ?, 0)", agent.id, clientId, name, host, nowS());
+        this.addHolder(agent.id, holder, copy);
+      });
+    });
+    return agent;
   }
 
   /**
@@ -305,6 +399,7 @@ export class User extends DurableObject<Env> {
 
   private dropAgent(id: string): void {
     this.sql.exec("DELETE FROM agents WHERE id = ?", id);
+    this.dropOldHolders();
     this.sql.exec(`UPDATE requests SET state = 'declined' WHERE agent_id = ? AND state IN ${WAITING}`, id);
   }
 
@@ -327,10 +422,10 @@ export class User extends DurableObject<Env> {
   }
 
   /** Sends a request's command. Nothing awaits before its state changes, so it is sent once. */
-  private start(r: CommandRequest, approval: CommandRequest["approval"]): void {
+  private start(r: CommandRequest, approval: CommandRequest["approval"], agent: AgentAccess): void {
     this.sql.exec("UPDATE requests SET state = 'running', approval = ?, expires_at = ? WHERE id = ?", approval, nowS() + RUN_MAX_AGE_S, r.id);
     // It goes on even if the agent's app hangs up.
-    const run = this.execute(r).finally(() => {
+    const run = this.execute(r, agent).finally(() => {
       this.running.delete(r.id);
       this.halted.delete(r.id);
     });
@@ -350,12 +445,13 @@ export class User extends DurableObject<Env> {
     return this.commands()[r.tool] === "off" ? "the command was turned off before it was sent, so nothing was sent" : null;
   }
 
-  private async execute(r: CommandRequest): Promise<void> {
+  private async execute(r: CommandRequest, agent: AgentAccess): Promise<void> {
     try {
-      const outcome = await this.api.run(r.vin, r.tool, () => this.stopped(r));
+      const outcome = await this.ford(agent).run(r.vin, r.tool, () => this.stopped(r));
       this.settle(r.id, outcome.state, "why" in outcome ? outcome.why : "");
     } catch (e) {
-      if (e instanceof FordError) return this.settle(r.id, "failed", e.why);
+      // Once the agent or Ford is disconnected, the tokens don't open any more, so that is the better reason.
+      if (e instanceof FordError) return this.settle(r.id, "failed", (e.kind === "sign_in" && this.stopped(r)) || e.why);
       console.error("command failed", e instanceof Error ? e.name : "unknown");
       this.settle(r.id, "unknown", "something went wrong on this server; the command may still be carried out");
     }
@@ -397,18 +493,19 @@ export class User extends DurableObject<Env> {
    * Runs one tool, or returns null when the agent was disconnected. `canAsk`: its app can show the user a question.
    * Once it could, a code from the chat counts for nothing, so the model can't get around the app's question.
    */
-  async agentCall(agentId: string, tool: string, args: Record<string, string>, canAsk: boolean): Promise<Reply | Question | null> {
+  async agentCall(agent: AgentAccess, tool: string, args: Record<string, string>, canAsk: boolean): Promise<Reply | Question | null> {
+    const agentId = agent.id;
     const agentName = this.agentName(agentId);
     if (agentName === null) return null;
     if (canAsk) await this.agentCanAsk(agentId);
     try {
       const command = findCommand(tool);
-      if (command && args[CODE] && !this.needsPopup(agentId)) return await this.confirm(agentId, command.name, args["vin"] ?? "", args[CODE]);
-      if (command) return await this.command(agentId, agentName, command.name, args["vin"] ?? "", canAsk);
+      if (command && args[CODE] && !this.needsPopup(agentId)) return await this.confirm(agent, command.name, args["vin"] ?? "", args[CODE]);
+      if (command) return await this.command(agent, agentName, command.name, args["vin"] ?? "", canAsk);
       if (tool === "sign_in_status") return this.signInStatus();
       if (tool === "command_status") return this.commandStatus(agentId, args["request_id"] ?? "");
-      if (tool === "list_vehicles") return ok(vehiclesJson(await this.readVehicles()));
-      return ok(JSON.stringify(await this.api.status(await this.pickVin(args["vin"] ?? "", true))));
+      if (tool === "list_vehicles") return ok(vehiclesJson(await this.readVehicles(agent)));
+      return ok(JSON.stringify(await this.ford(agent).status(await this.pickVin(agent, args["vin"] ?? "", true))));
     } catch (e) {
       if (!(e instanceof FordError)) throw e;
       return refuse(e.kind === "sign_in" ? `${sentence(e.why)} The user can do that at ${this.env.PUBLIC_ORIGIN}/ford.` : sentence(e.why));
@@ -429,9 +526,9 @@ export class User extends DurableObject<Env> {
     }
   }
 
-  private async readVehicles(): Promise<Vehicle[]> {
+  private async readVehicles(agent: AgentAccess): Promise<Vehicle[]> {
     this.countRead();
-    const found = await this.api.vehicles();
+    const found = await this.ford(agent).vehicles();
     this.ctx.storage.transactionSync(() => {
       this.sql.exec("DELETE FROM vehicles");
       for (const v of found) this.sql.exec("INSERT OR REPLACE INTO vehicles (vin, name) VALUES (?, ?)", v.vin, v.name);
@@ -443,10 +540,10 @@ export class User extends DurableObject<Env> {
    * The VIN to use: the one named, or the account's only vehicle. A named one has to be in the garage, because Ford
    * may answer 401 for someone else's vehicle, which would end this user's session.
    */
-  private async pickVin(named: string, counts: boolean): Promise<string> {
+  private async pickVin(agent: AgentAccess, named: string, counts: boolean): Promise<string> {
     if (named && !isVin(named)) throw new FordError("refused", "`vin` must be 17 capital letters and digits");
     let vins = this.sql.exec<{ vin: string }>("SELECT vin FROM vehicles").toArray().map((v) => v.vin);
-    if (vins.length === 0) vins = (await this.readVehicles()).map((v) => v.vin);
+    if (vins.length === 0) vins = (await this.readVehicles(agent)).map((v) => v.vin);
     else if (counts) this.countRead();
     if (named) {
       if (!vins.includes(named)) throw new FordError("refused", "the account has no vehicle with that `vin`; list_vehicles shows the ones it has");
@@ -466,11 +563,12 @@ export class User extends DurableObject<Env> {
   }
 
   /** Sends a command, or first returns the question whether to, as the user chose for it. */
-  private async command(agentId: string, agentName: string, tool: Command, named: string, canAsk: boolean): Promise<Reply | Question> {
+  private async command(agent: AgentAccess, agentName: string, tool: Command, named: string, canAsk: boolean): Promise<Reply | Question> {
+    const agentId = agent.id;
     const early = this.refusal(agentId, tool);
     if (early) return refuse(early);
-    if ((await this.loadTokens()) === null) throw new FordError("sign_in", "no Ford account is connected");
-    const vin = await this.pickVin(named, false);
+    if ((await this.openTokens(agent)) === null) throw new FordError("sign_in", "no Ford account is connected");
+    const vin = await this.pickVin(agent, named, false);
     const late = this.refusal(agentId, tool);
     if (late) return refuse(late);
     // Ford may have been disconnected meanwhile, which declined only what was waiting by then.
@@ -490,7 +588,7 @@ export class User extends DurableObject<Env> {
     this.sql.exec("DELETE FROM requests WHERE state NOT IN ('waiting', 'waiting_in_chat', 'running') AND rowid NOT IN (SELECT rowid FROM requests ORDER BY rowid DESC LIMIT ?)", KEPT_REQUESTS);
     const r = this.requests("requests.id = ?", id)[0]!;
     if (asks) return canAsk ? question(r) : ok(askInChat(r));
-    this.start(r, "");
+    this.start(r, "", agent);
     return this.outcome(agentId, id);
   }
 
@@ -498,7 +596,8 @@ export class User extends DurableObject<Env> {
    * A command tool called again, with the code from its first call. The agent says that the user agreed in the chat,
    * which nothing here can check. The code only makes sure that a first call never sends, and that a yes is used once.
    */
-  private async confirm(agentId: string, tool: Command, named: string, code: string): Promise<Reply> {
+  private async confirm(agent: AgentAccess, tool: Command, named: string, code: string): Promise<Reply> {
+    const agentId = agent.id;
     const r = this.requests("requests.id = ? AND requests.agent_id = ?", code, agentId)[0];
     // The id of a question that the app shows is no code.
     if (!r || r.state === "waiting" || r.tool !== tool || named !== r.vin) {
@@ -512,7 +611,7 @@ export class User extends DurableObject<Env> {
       this.settle(r.id, "failed", "the command is turned off, so nothing was sent");
       return refuse(refusal);
     }
-    this.start(r, "chat");
+    this.start(r, "chat", agent);
     return this.outcome(agentId, r.id);
   }
 
@@ -520,7 +619,8 @@ export class User extends DurableObject<Env> {
    * A command tool called again, with the user's answer to the question `id`. Null when the agent was disconnected.
    * What is sent is what the question said, so the call has to be about the same.
    */
-  async agentAnswer(agentId: string, tool: string, args: Record<string, string>, id: string, answer: Answer): Promise<Reply | Question | null> {
+  async agentAnswer(agent: AgentAccess, tool: string, args: Record<string, string>, id: string, answer: Answer): Promise<Reply | Question | null> {
+    const agentId = agent.id;
     if (this.agentName(agentId) === null) return null;
     await this.agentCanAsk(agentId);
     const r = this.requests("requests.id = ? AND requests.agent_id = ?", id, agentId)[0];
@@ -530,7 +630,7 @@ export class User extends DurableObject<Env> {
       if (answer === "no") this.settle(id, "declined", "");
       else if (answer === "none") this.settle(id, "expired", "");
       else if (this.commands()[r.tool] === "off") this.settle(id, "failed", "the command is turned off, so nothing was sent");
-      else this.start(r, "popup");
+      else this.start(r, "popup", agent);
     }
     return this.outcome(agentId, id);
   }

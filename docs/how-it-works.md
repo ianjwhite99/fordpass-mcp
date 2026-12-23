@@ -39,12 +39,26 @@ People who share a FordPass account share the account here. Anyone who can sign 
 
 | Data | How |
 |---|---|
-| Ford's tokens | Encrypted with AES-256-GCM, with a separate key for each user. Whoever runs the server has `TOKEN_KEY` and could decrypt them |
+| Ford's tokens | Encrypted with AES-256-GCM, with a key that whoever runs the server doesn't have. See [below](#who-can-open-fords-tokens) |
 | Vehicle names and VINs, connected agents, the last 50 commands | In the user's own Durable Object, not encrypted by this server |
 | Vehicle status, including location | Not stored |
 | Your Ford password | Never reaches the server |
 
 An agent's token leads to one user's object only. Ford's tokens go only to Ford and its vehicle service, Autonomic. **Delete my data** on the settings page erases the account. Text that comes from Ford is reduced to known words, numbers and short labels marked as untrusted before an agent sees it.
+
+## Who can open Ford's tokens
+
+Only a browser that is signed in, or an agent that is connected, and only together with the server's `TOKEN_KEY`:
+
+- Each sign-in with Ford makes a new random key, and Ford's tokens are encrypted with it.
+- Every browser and agent has a secret of its own. The browser's is in its session cookie, and the agent's is inside its access. The server keeps only a hash of the cookie's secret, and the agent's is stored encrypted with a key that only the agent's own OAuth tokens open.
+- The key to Ford's tokens is stored once for each of them, encrypted so that only their secret opens it (X25519, HKDF and AES-256-GCM).
+
+So the stored data and `TOKEN_KEY` together don't open the tokens. If every browser is signed out and every agent disconnected, nobody can open them any more, and the user signs in with Ford again.
+
+**What this can't do.** The server has to use a token in the clear while it talks to Ford for you, so for that moment it is in the server's memory. Whoever runs the server could deploy changed code that catches it, or the browser's or agent's secret. The code at `/source` comes from the same build as the server, but a page can't prove that. Only running your own copy removes this trust.
+
+What else is stored, such as VINs and the last commands, is not protected this way.
 
 ## Limits
 

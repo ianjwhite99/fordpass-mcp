@@ -3,6 +3,11 @@
   "name": "fordpass-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
+  // Puts the source code into .public, for the pages at /source and for `git clone`.
+  "build": { "command": "node scripts/publish-source.mjs" },
+  "assets": { "directory": ".public", "binding": "ASSETS" },
+  // Lets /source say which version is running.
+  "version_metadata": { "binding": "VERSION" },
   // Needed to look up agents that identify themselves with a URL.
   "compatibility_flags": ["global_fetch_strictly_public"],
   // To run your own server, change `routes`, `PUBLIC_ORIGIN` and the KV `id`. See docs/deploy.md.

@@ -1,6 +1,7 @@
 # Build output
 node_modules/
 .wrangler/
+/.public/
 
 # Never commit sign-in data or local settings
 tokens.json*

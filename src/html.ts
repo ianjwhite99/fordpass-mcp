@@ -67,7 +67,7 @@ ${options.lede && html`<p>${options.lede}</p>`}
 ${body}
 </div>
 </main>
-<footer>Ford and FordPass are trademarks of Ford Motor Company, used here only to say what this works with.</footer>
+<footer><p><a href="/source">Source code</a></p>Ford and FordPass are trademarks of Ford Motor Company, used here only to say what this works with.</footer>
 </body>
 </html>`;
   return new Response(text.text, { status: options.status ?? 200, headers });
@@ -123,6 +123,7 @@ header a { color: inherit; text-decoration: none; }
 .hero a { color: inherit; }
 .truck { display: none; flex: 0 1 24rem; min-width: 0; color: #8db4ff; }
 .sheet { background: var(--paper); border-radius: 1.75rem 1.75rem 0 0; margin-top: -1.75rem; padding: 1.75rem var(--edge) 1rem; }
+footer p { margin: 0 0 .5rem; }
 footer { margin-top: auto; padding: 1.5rem var(--edge); color: var(--quiet); font-size: .8125rem; }
 h1 { font-size: clamp(1.75rem, 6vw, 2.5rem); line-height: 1.12; letter-spacing: -.025em; margin: 0 0 .75rem; text-wrap: balance; }
 h2 { font-size: 1.2rem; line-height: 1.3; letter-spacing: -.012em; margin: 0 0 .6rem; }
@@ -194,6 +195,18 @@ figcaption { margin-top: .5rem; color: var(--quiet); font-size: .875rem; }
 .panel .menu { position: absolute; left: 6.5rem; top: 1.5rem; display: flex; background: #35373e; color: #f1f2f5; border-radius: .5rem; box-shadow: 0 6px 18px #0009; font: 500 .8125rem/1.4 ui-sans-serif, system-ui, sans-serif; }
 .panel .menu span { padding: .45rem .9rem; }
 .panel .menu .on { background: #a8c7fa; color: #0b1a3a; border-radius: 0 .5rem .5rem 0; }
+.code { padding: 0; overflow: hidden; }
+.code pre { margin: 0; padding: 1rem 0; overflow-x: auto; font: .8125rem/1.6 ui-monospace, monospace; tab-size: 2; }
+.code code { display: block; width: max-content; min-width: 100%; font: inherit; overflow-wrap: normal; counter-reset: line; }
+.code a { display: block; padding-right: 1.25rem; color: inherit; text-decoration: none; counter-increment: line; }
+.code a::before { content: counter(line); display: inline-block; width: 3.5rem; margin-right: 1rem; text-align: right; color: var(--quiet); }
+.code a:target { background: var(--warn-bg); }
+.files { columns: 18rem; column-gap: 2rem; }
+.files ul { list-style: none; padding: 0; margin: 0 0 1.25rem; }
+.files li { margin: 0; break-inside: avoid; }
+.files li a { display: block; padding-block: .45rem; font: .9rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+.files h3 { margin: 0 0 .2rem; color: var(--quiet); font-size: .875rem; break-after: avoid; }
+dl.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 1rem 1.5rem; margin-bottom: 1rem; } dl.facts dd { margin-bottom: 0; overflow-wrap: anywhere; }
 fieldset { border: 0; margin: 1.25rem 0; padding: 0; min-width: 0; }
 legend { padding: 0; font-weight: 650; color: var(--quiet); font-size: .875rem; }
 .choice { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; justify-content: space-between; padding-block: .7rem; border-bottom: 1px solid var(--line); }

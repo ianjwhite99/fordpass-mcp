@@ -2,11 +2,21 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export async function startWorker(fordUrl, port = 8799) {
+/** A port that nothing uses, so that two runs on one computer stay apart. */
+const freePort = () => new Promise((resolve) => {
+  const server = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = server.address();
+    server.close(() => resolve(port));
+  });
+});
+
+export async function startWorker(fordUrl) {
+  const port = await freePort();
   const origin = `http://localhost:${port}`;
   const state = mkdtempSync(join(tmpdir(), "fordpass-worker-"));
   const vars = { PUBLIC_ORIGIN: origin, FORD_TEST_SERVER: fordUrl, TOKEN_KEY: `test-${randomUUID()}` };

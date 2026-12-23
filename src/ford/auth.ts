@@ -86,7 +86,8 @@ const MAX_FAILURES = 3;
 const FAILURE_PAUSE_S = 300;
 
 const SESSION_ENDED = "Ford ended this session; sign in to Ford again";
-const BAD_LINK = "that is not the link Ford redirects to after login; copy the whole link, or start again";
+const BAD_LINK = "Ford's link isn't in what you pasted; copy the link again as in step 2";
+const CUT_LINK = "the link you pasted is cut short; copy it again as in step 2, and paste all of it";
 
 const signIn = (why: string) => new FordError("sign_in", why);
 const unavailable = (why: string) => new FordError("unavailable", why);
@@ -114,11 +115,23 @@ export async function begin(regionKey: string, now: number): Promise<Pending> {
   return { region: home.key, verifier, state, url: `${oauthUrl(home, "authorize")}?${query}`, startedAt: now };
 }
 
+/**
+ * The query of Ford's link, wherever it is in the pasted text: on its own, or in quotes in a browser's message that
+ * it can't open the link. The last one counts, because browsers add new messages at the bottom.
+ *
+ * A link that was visibly cut is refused here. Ford would refuse its code, and too many of those can lock an account.
+ */
+function queryIn(pasted: string, scheme: string): string {
+  const link = new RegExp(`(['"“‘]?)(?<![\\w+.-])${scheme}://userauthorized/?\\?([^\\s'"“”‘’<>]*)(['"”’]?)`, "g");
+  const [, opened, query = "", closed] = [...pasted.matchAll(link)].at(-1) ?? [];
+  // Browsers show a long link with "…" in the middle, and links themselves are plain ASCII.
+  if ((opened && !closed) || /[^!-~]/.test(query)) throw signIn(CUT_LINK);
+  return query.split("#")[0]!;
+}
+
 /** The code in the pasted link, which must carry the `state` of this sign-in. */
 export function codeFrom(pasted: string, scheme: string, state: string): string {
-  const link = pasted.trim();
-  const prefix = [`${scheme}://userauthorized/?`, `${scheme}://userauthorized?`].find((p) => link.startsWith(p));
-  const query = prefix ? link.slice(prefix.length).split("#")[0]! : "";
+  const query = queryIn(pasted, scheme);
   let code = "";
   let stateSeen = false;
   for (const part of query.split("&")) {
@@ -132,7 +145,7 @@ export function codeFrom(pasted: string, scheme: string, state: string): string 
     }
     if (name === "error") throw signIn("Ford reported that the login failed or was cancelled; start again");
     if (name === "state") {
-      if (!sameText(value, state)) throw signIn("that link belongs to a different sign-in; use the newest login link");
+      if (!sameText(value, state)) throw signIn("that link belongs to a different sign-in; start again from step 1");
       stateSeen = true;
     }
     if (name === "code") code = value;

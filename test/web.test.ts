@@ -19,6 +19,9 @@ let limiterUses: number;
 let limiterState: ReturnType<typeof fakeState>;
 let ip: string;
 
+/** A command that is on, on the settings page. */
+const ON = /value="(ask|allow)" selected/;
+
 /** Where the account of a name is kept. */
 const idOf = (name: string): string => createHash("sha256").update(name).digest("hex");
 
@@ -131,6 +134,17 @@ async function tool(access: string, name: string, args: object = {}): Promise<st
   return body.result.content[0]!.text;
 }
 
+/** Uses a tool from an app that can show questions. `more` goes along with the call. */
+async function ask(access: string, name: string, more: object = {}) {
+  const _meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": { elicitation: {} } };
+  const response = await call("/mcp", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${access}`, "Content-Type": "application/json", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/call", "Mcp-Name": name },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: {}, _meta, ...more } }),
+  });
+  return (await response.json()) as { result: any };
+}
+
 function mockFord(...vins: string[]): FakeNet {
   const net = new FakeNet()
     .on("api/token/v2", [200, { access_token: "SECRETford", refresh_token: "SECRETrefresh", expires_in: 31_000_000 }])
@@ -170,22 +184,73 @@ it("every request gets 503 while the secret is missing or too short", async () =
 it("Ford is the only way in, and a new account has its commands off", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();
-  expect((await browser.get("/")).text).not.toContain(" checked");
+  expect((await browser.get("/")).text).not.toMatch(ON);
   for (const path of ["/admin", "/admin/login", "/login", "/join"]) expect((await new Browser(ORIGIN).get(path)).status).toBe(404);
   for (const path of ["/login", "/join", "/new-key"]) expect((await browser.post(path, { key: "x" })).status).toBe(403);
   const page = await new Browser(ORIGIN).get("/");
   expect(page.text).not.toMatch(/account key|type="password"|name="(email|user|vin)/i);
 });
 
+it("a browser that opens /mcp gets to the sign-in page, and agents still get their 401", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+  for (const path of ["/mcp", "/mcp/", "/mcp?x=1"]) {
+    const response = await call(path, { headers: { Accept } });
+    expect([path, response.status, response.headers.get("Location"), response.headers.get("Cache-Control")]).toEqual([path, 303, "/", "no-store"]);
+  }
+  const browser = new Browser(ORIGIN);
+  const visit = async () => browser.follow(await browser.request("/mcp", { headers: { Accept } }));
+  expect((await visit()).text).toContain("<h1>Sign in with Ford");
+  await signIn(browser, "alice");
+  expect((await visit()).text).toContain("<h1>Settings");
+
+  const agents: RequestInit[] = [
+    {}, { headers: { Accept: "*/*" } }, { headers: { Accept: "text/event-stream" } }, { headers: { Accept, Authorization: "Bearer a:b:c" } },
+    { method: "POST", headers: { Accept }, body: "{}" }, { method: "POST", headers: { Accept: "application/json, text/event-stream" }, body: "{}" },
+  ];
+  for (const init of agents) {
+    const response = await call("/mcp", init);
+    expect([init, response.status, response.headers.get("WWW-Authenticate")]).toEqual([init, 401, expect.stringContaining("resource_metadata")]);
+  }
+  const { access_token } = await connect(browser);
+  expect((await call("/mcp", { headers: { Accept, Authorization: `Bearer ${access_token}` } })).status).toBe(405);
+  expect((await rpc(access_token, "tools/list")).status).toBe(200);
+});
+
+it("the sign-in page explains the Network tab first, with the names Chrome shows there", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { text } = await new Browser(ORIGIN).get("/ford");
+  const network = text.indexOf("<strong>Network</strong>");
+  // The panel only lists what happens while it is open, so it has to come before signing in.
+  expect(network).toBeGreaterThan(0);
+  expect(text.indexOf("Now sign in.")).toBeGreaterThan(network);
+  expect(text.indexOf("<code>?state=</code>")).toBeGreaterThan(text.indexOf("Now sign in."));
+  expect(text.indexOf("<strong>Console</strong>")).toBeGreaterThan(text.indexOf("<summary>Can't find that line?"));
+  expect(text).toContain('placeholder="fordapp://userauthorized/?…"');
+  expect(text).not.toContain("Failed to launch");
+});
+
+it("the browser's whole error message can be pasted, and a cut one never reaches Ford", async () => {
+  const net = mockFord("1FTFW1ED5NFA00001");
+  const browser = new Browser(ORIGIN);
+  const page = await browser.get("/ford");
+  const line = `Failed to launch '${linkFor(page, "alice")}' because the scheme does not have a registered handler.`;
+  const cut = await browser.submit(page, "/ford/finish", [["link", line.slice(0, line.indexOf("' because") - 3)]]);
+  expect([cut.status, net.sent.length]).toEqual([400, 0]);
+  expect(cut.text).toContain("cut short");
+  expect(fordUrl(cut)).toEqual(fordUrl(page));
+  expect((await browser.submit(cut, "/ford/finish", [["link", line]])).text).toContain("<h1>Settings");
+});
+
 it("the same Ford account always reaches the same account here, and another one never does", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const first = await join("alice");
-  await first.submit(await first.get("/"), "/commands", [["command", "lock_vehicle"]]);
+  await first.submit(await first.get("/"), "/commands", [["lock_vehicle", "ask"]]);
   const second = await join("alice");
-  expect((await second.get("/")).text).toContain('value="lock_vehicle" checked');
+  expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="ask" selected/);
   expect(users.size).toBe(1);
   const other = await join("bob");
-  expect((await other.get("/")).text).not.toContain(" checked");
+  expect((await other.get("/")).text).not.toMatch(ON);
   expect([...users.keys()].sort()).toEqual(["alice", "bob"].map((p) => idOf(`ford/${fordUserId(p)}`)).sort());
 
   // Someone else signing in to Ford in a browser takes it over, and the session before it ends.
@@ -193,7 +258,7 @@ it("the same Ford account always reaches the same account here, and another one 
   await signIn(second, "bob");
   expect(second.cookies.get("__Host-fp_session")).toContain(idOf(`ford/${fordUserId("bob")}`));
   expect(await users.get(aliceId)!.hasSession(secret)).toBe(false);
-  expect((await second.get("/")).text).not.toContain(" checked");
+  expect((await second.get("/")).text).not.toMatch(ON);
 });
 
 it("nothing that is typed, pasted or put into a cookie says who someone is", async () => {
@@ -547,6 +612,30 @@ it("a bad request from an app is answered here, never by a redirect to the app",
   expect((await browser.request(`/authorize?${new URLSearchParams(good)}`)).status).toBe(200);
 });
 
+it("the page that connects an agent names what it may do without asking", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const browser = await join();
+  const { client_id } = (await (await register()).json()) as { client_id: string };
+  const path = `/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: CALLBACK, scope: "vehicle", code_challenge: "c".repeat(43), code_challenge_method: "S256" })}`;
+  expect((await browser.get(path)).text).toContain("Use no commands");
+  await browser.submit(await browser.get("/"), "/commands", [["lock_vehicle", "ask"], ["unlock_vehicle", "allow"]]);
+  const { text } = await browser.get(path);
+  expect(text).toContain("<strong>Without asking you:</strong> unlock the doors</li>");
+  expect(text).toContain("After you say yes in its app: lock the doors</li>");
+});
+
+it("the website no longer answers for an agent's command", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const browser = await join();
+  const home = await browser.get("/");
+  const csrf = /name="csrf" value="([^"]+)"/.exec(home.text)![1]!;
+  expect((await browser.get("/requests/abc")).status).toBe(404);
+  expect((await browser.post("/requests/abc", { csrf, answer: "approve" })).status).toBe(404);
+  // A form from before the update turns nothing on.
+  await browser.post("/commands", { csrf, command: "unlock_vehicle" });
+  expect((await browser.get("/")).text).not.toMatch(ON);
+});
+
 it("signing in leads only to this site's own pages, without control characters", async () => {
   mockFord("1FTFW1ED5NFA00001");
   let n = 0;
@@ -557,8 +646,7 @@ it("signing in leads only to this site's own pages, without control characters",
     return (await browser.post("/ford/finish", { csrf: /name="csrf" value="([^"]+)"/.exec(page.text)![1]!, link: linkFor(page, `person${n}`), next: path })).location;
   };
   expect(await next("/authorize?client_id=a%20b&state=%0A")).toBe("/authorize?client_id=a%20b&state=%0A");
-  expect(await next("/requests/abc-_1")).toBe("/requests/abc-_1");
-  for (const bad of ["/authorize?a\r\nSet-Cookie: x=y", "/authorize?a\tb", "/authorize?a\0", "/authorize?a\x7f", "/authorize?\u{1f600}", "/requests/a\n", "//evil.example", "https://evil.example"]) {
+  for (const bad of ["/authorize?a\r\nSet-Cookie: x=y", "/authorize?a\tb", "/authorize?a\0", "/authorize?a\x7f", "/authorize?\u{1f600}", "/requests/abc", "//evil.example", "https://evil.example"]) {
     expect([bad, await next(bad)]).toEqual([bad, "/"]);
   }
 });
@@ -584,7 +672,7 @@ it("each person and each agent reaches only one account", async () => {
   mockFord("1FTFW1ED5NFA00001", "1FTFW1ED5NFA00002");
   const alice = await join("alice");
   const bob = await join("bob");
-  for (const browser of [alice, bob]) await browser.submit(await browser.get("/"), "/commands", [["command", "lock_vehicle"]]);
+  for (const browser of [alice, bob]) await browser.submit(await browser.get("/"), "/commands", [["lock_vehicle", "ask"]]);
   const a = await connect(alice);
   const b = await connect(bob);
   expect(await tool(a.access_token, "list_vehicles")).toContain("NFA00001");
@@ -592,14 +680,14 @@ it("each person and each agent reaches only one account", async () => {
   expect(bobs).toContain("NFA00002");
   expect(bobs).not.toContain("NFA00001");
 
-  // Bob and his agent can't see or answer what Alice's agent asked for.
-  const id = /requests\/([\w-]+)/.exec(await tool(a.access_token, "lock_vehicle"))![1]!;
+  // Bob's agent can't see or answer what Alice's agent asked.
+  const asked = await ask(a.access_token, "lock_vehicle");
+  const id = asked.result.requestState;
+  expect(asked.result.inputRequests.approval.params.message).toContain("NFA00001");
   expect(await tool(b.access_token, "command_status", { request_id: id })).toMatch(/no such request/);
-  expect((await bob.get(`/requests/${id}`)).status).toBe(404);
-  const bobPage = await bob.get("/");
-  expect(bobPage.text).not.toContain(id);
-  const csrf = /name="csrf" value="([^"]+)"/.exec(bobPage.text)![1]!;
-  await bob.post(`/requests/${id}`, { csrf, answer: "approve" });
+  const yes = { requestState: id, inputResponses: { approval: { action: "accept", content: { answer: "Yes" } } } };
+  expect((await ask(b.access_token, "lock_vehicle", yes)).result.content[0].text).toMatch(/doesn't belong/);
+  expect((await bob.get("/")).text).not.toContain(id);
   expect(await tool(a.access_token, "command_status", { request_id: id })).toMatch(/waiting for the user/);
 
   // Disconnecting Alice's agent ends its access at once, and only its own.

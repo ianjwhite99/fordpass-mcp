@@ -5,14 +5,16 @@ import { type Command, FordApi, isVin, type Vehicle } from "./ford/api";
 import { FordAuth, FordError, Mutex, sentence, type Tokens } from "./ford/auth";
 import { FetchNet } from "./ford/net";
 import { findRegion } from "./ford/regions";
-import type { Reply } from "./mcp";
-import { COMMANDS, findCommand, READ_TOOLS, type Tool } from "./tools";
+import { type Answer, type Question, type Reply, STANDALONE } from "./mcp";
+import { COMMANDS, findCommand, inMode, type Mode, MODES, READ_TOOLS, type Tool, WARNINGS } from "./tools";
 
 const DAY_S = 86_400;
 /** How long a browser stays signed in. */
 export const SESSION_S = 30 * DAY_S;
-/** An approval given later than this may no longer be about the situation the user saw. */
+/** An approval given later than this may no longer be about the situation the user saw. Claude can take up to 4 minutes to send one. */
 export const APPROVAL_MAX_AGE_S = 300;
+/** How long a call waits for the vehicle. An app may give up after a minute, the user's time to answer included. */
+const RESULT_WAIT_MS = 20_000;
 /** Longer than any command can run, so one that is still "running" by then was cut off. */
 const RUN_MAX_AGE_S = 240;
 const MAX_WAITING = 5;
@@ -49,11 +51,12 @@ export interface ConnectedAgent {
   usedAt: number;
 }
 
+export type Modes = Record<Command, Mode>;
+
 export interface Account {
   ford: "connected" | "ended" | "none";
   fordRegion: string;
-  /** Commands the user has turned on. */
-  commands: Command[];
+  commands: Modes;
   agents: ConnectedAgent[];
   requests: CommandRequest[];
 }
@@ -72,6 +75,8 @@ const refuse = (text: string): Reply => ({ text, isError: true });
 export class User extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
   private readonly fordLock = new Mutex();
+  /** Commands being sent, by the id of their request. */
+  private readonly running = new Map<string, Promise<void>>();
   private readonly vault = new Vault(this.env.TOKEN_KEY, this.ctx.id.toString());
   private readonly net = new FetchNet(this.env.FORD_TEST_SERVER);
   private readonly auth = new FordAuth(this.net, { load: () => this.loadTokens(), save: (t) => this.saveTokens(t) }, this.fordLock, nowS);
@@ -123,8 +128,10 @@ export class User extends DurableObject<Env> {
     }
   }
 
-  private commands(): Command[] {
-    return (JSON.parse(this.row().commands) as string[]).filter((c): c is Command => findCommand(c) !== undefined);
+  private commands(): Modes {
+    const saved = JSON.parse(this.row().commands) as string[] | Record<string, string>;
+    // A list is from before there were modes. The commands in it were ticked, and needed approval.
+    return modes(Array.isArray(saved) ? Object.fromEntries(saved.map((c) => [c, "ask"])) : saved);
   }
 
   // ---- Account and browser sessions
@@ -229,9 +236,10 @@ export class User extends DurableObject<Env> {
 
   // ---- Settings and agents
 
-  async setCommands(secret: string, names: string[]): Promise<void> {
+  /** Every command that isn't named, or has no known mode, is turned off. */
+  async setCommands(secret: string, chosen: Record<string, string>): Promise<void> {
     await this.session(secret);
-    this.sql.exec("UPDATE account SET commands = ?", JSON.stringify(COMMANDS.map((c) => c.name).filter((c) => names.includes(c))));
+    this.sql.exec("UPDATE account SET commands = ?", JSON.stringify(modes(chosen)));
   }
 
   /** `replace`: this client has only one connection, so an earlier one of the same client ends. */
@@ -274,24 +282,13 @@ export class User extends DurableObject<Env> {
     }));
   }
 
-  async request(secret: string, id: string): Promise<CommandRequest | null> {
-    await this.session(secret);
-    return this.requests("requests.id = ?", id)[0] ?? null;
-  }
-
-  /** The user's answer. An approved command is sent from here, so the agent never has to be trusted with a "yes". */
-  async decide(secret: string, id: string, approve: boolean): Promise<void> {
-    await this.session(secret);
-    const r = this.requests("requests.id = ?", id)[0];
-    if (r?.state !== "waiting") return;
-    if (!approve) {
-      this.sql.exec("UPDATE requests SET state = 'declined' WHERE id = ?", id);
-      return;
-    }
-    if (!this.commands().includes(r.tool)) return this.settle(id, "failed", "the command is turned off, so nothing was sent");
-    // Nothing awaits between the check above and this, so a request runs once however often it is approved.
-    this.sql.exec("UPDATE requests SET state = 'running', expires_at = ? WHERE id = ?", nowS() + RUN_MAX_AGE_S, id);
-    this.ctx.waitUntil(this.execute(r));
+  /** Sends a request's command. Nothing awaits before its state changes, so it is sent once. */
+  private start(r: CommandRequest): void {
+    this.sql.exec("UPDATE requests SET state = 'running', expires_at = ? WHERE id = ?", nowS() + RUN_MAX_AGE_S, r.id);
+    // It goes on even if the agent's app hangs up.
+    const run = this.execute(r).finally(() => this.running.delete(r.id));
+    this.running.set(r.id, run);
+    this.ctx.waitUntil(run);
   }
 
   private async execute(r: CommandRequest): Promise<void> {
@@ -322,17 +319,17 @@ export class User extends DurableObject<Env> {
     if (this.agentName(agentId) === null) return null;
     // Written at most every 10 minutes.
     this.sql.exec("UPDATE agents SET used_at = ? WHERE id = ? AND used_at < ?", nowS(), agentId, nowS() - 600);
-    const on = this.commands();
-    return [...READ_TOOLS, ...COMMANDS.filter((c) => on.includes(c.name))];
+    const mode = this.commands();
+    return [...READ_TOOLS, ...COMMANDS.filter((c) => mode[c.name] !== "off").map((c) => inMode(c, mode[c.name]))];
   }
 
-  /** Runs one tool, or returns null when the agent was disconnected. */
-  async agentCall(agentId: string, tool: string, args: Record<string, string>): Promise<Reply | null> {
+  /** Runs one tool, or returns null when the agent was disconnected. `canAsk`: its app can show the user a question. */
+  async agentCall(agentId: string, tool: string, args: Record<string, string>, canAsk: boolean): Promise<Reply | Question | null> {
     const agentName = this.agentName(agentId);
     if (agentName === null) return null;
     try {
       const command = findCommand(tool);
-      if (command) return await this.ask(agentId, agentName, command.name, args["vin"] ?? "");
+      if (command) return await this.command(agentId, agentName, command.name, args["vin"] ?? "", canAsk);
       if (tool === "sign_in_status") return this.signInStatus();
       if (tool === "command_status") return this.commandStatus(agentId, args["request_id"] ?? "");
       if (tool === "list_vehicles") return ok(vehiclesJson(await this.readVehicles()));
@@ -385,25 +382,72 @@ export class User extends DurableObject<Env> {
     return only;
   }
 
-  /** Turns a command into a question for the user. Nothing is sent to Ford until they say yes on the website. */
-  private async ask(agentId: string, agentName: string, tool: Command, named: string): Promise<Reply> {
-    if (!this.commands().includes(tool)) return refuse(`${tool} is turned off, so nothing was sent. Only the user can turn it on, at ${this.env.PUBLIC_ORIGIN}/.`);
+  /** Why this command can't be used now, or null. */
+  private refusal(agentId: string, tool: Command, canAsk: boolean): string | null {
+    // Both can change while a call waits for Ford.
+    if (this.agentName(agentId) === null) return "This agent was disconnected, so nothing was sent.";
+    const mode = this.commands()[tool];
+    if (mode === "off") return `${tool} is turned off, so nothing was sent. Only the user can turn it on, at ${this.env.PUBLIC_ORIGIN}/.`;
+    if (mode === "allow" || canAsk) return null;
+    return `Nothing was sent. The user wants to be asked before ${tool}, and this app can't show them the question: it would have to support MCP ${STANDALONE} with elicitation. `
+      + `Tell the user. They can use an app that does, or let agents use ${tool} without asking, at ${this.env.PUBLIC_ORIGIN}/.`;
+  }
+
+  /** Sends a command, or first returns the question whether to, as the user chose for it. */
+  private async command(agentId: string, agentName: string, tool: Command, named: string, canAsk: boolean): Promise<Reply | Question> {
+    const early = this.refusal(agentId, tool, canAsk);
+    if (early) return refuse(early);
     if ((await this.loadTokens()) === null) throw new FordError("sign_in", "no Ford account is connected");
     const vin = await this.pickVin(named, false);
-    if (this.requests("requests.state = 'waiting'").length >= MAX_WAITING) return refuse("Too many commands are waiting for the user's approval, so nothing was sent.");
+    const late = this.refusal(agentId, tool, canAsk);
+    if (late) return refuse(late);
+    // No awaits from here on.
+    const asks = this.commands()[tool] === "ask";
+    if (asks && this.requests("requests.state = 'waiting'").length >= MAX_WAITING) return refuse("Too many commands are waiting for the user's approval, so nothing was sent.");
     if (!this.allow("ask", ASKS_AN_HOUR, 3600)) return refuse(`More than ${ASKS_AN_HOUR} commands were asked for in an hour, so nothing was sent.`);
-    // The agent may have been disconnected during the awaits above.
-    if (this.agentName(agentId) === null) return refuse("This agent was disconnected, so nothing was sent.");
     const id = randomText(16);
     this.sql.exec(
       "INSERT INTO requests (id, agent_id, agent_name, tool, vin, state, created_at, expires_at) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?)",
       id, agentId, agentName, tool, vin, nowS(), nowS() + APPROVAL_MAX_AGE_S,
     );
     this.sql.exec("DELETE FROM requests WHERE state NOT IN ('waiting', 'running') AND rowid NOT IN (SELECT rowid FROM requests ORDER BY rowid DESC LIMIT ?)", KEPT_REQUESTS);
-    return ok(
-      `Nothing has been sent yet: the user has to approve ${tool} themselves. Show them this link and wait: ${this.env.PUBLIC_ORIGIN}/requests/${id} `
-      + `It works for ${APPROVAL_MAX_AGE_S / 60} minutes. Once they say they answered, call command_status with request_id "${id}". Don't call ${tool} again.`,
-    );
+    const r = this.requests("requests.id = ?", id)[0]!;
+    if (asks) return question(r);
+    this.start(r);
+    return this.outcome(agentId, id);
+  }
+
+  /**
+   * A command tool called again, with the user's answer to the question `id`. Null when the agent was disconnected.
+   * What is sent is what the question said, so the call has to be about the same.
+   */
+  async agentAnswer(agentId: string, tool: string, args: Record<string, string>, id: string, answer: Answer): Promise<Reply | Question | null> {
+    if (this.agentName(agentId) === null) return null;
+    const r = this.requests("requests.id = ? AND requests.agent_id = ?", id, agentId)[0];
+    if (!r || r.tool !== tool || (args["vin"] && args["vin"] !== r.vin)) return refuse("That answer doesn't belong to this command, so nothing was sent.");
+    if (r.state === "waiting") {
+      if (answer === null) return question(r);
+      if (answer === "no") this.settle(id, "declined", "");
+      else if (answer === "none") this.settle(id, "expired", "");
+      else if (this.commands()[r.tool] === "off") this.settle(id, "failed", "the command is turned off, so nothing was sent");
+      else this.start(r);
+    }
+    return this.outcome(agentId, id);
+  }
+
+  /** What became of a command, after giving the vehicle some time to answer. */
+  private async outcome(agentId: string, id: string): Promise<Reply> {
+    const run = this.running.get(id);
+    if (run) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, RESULT_WAIT_MS);
+        const done = () => (clearTimeout(timer), resolve());
+        run.then(done, done);
+      });
+      // The account may have been deleted meanwhile.
+      if (!this.exists()) return refuse("The account was deleted.");
+    }
+    return this.commandStatus(agentId, id);
   }
 
   /** Only for the agent that asked. */
@@ -412,7 +456,7 @@ export class User extends DurableObject<Env> {
     if (!r) return refuse("This agent has no such request.");
     switch (r.state) {
       case "waiting": return ok(`${r.tool} is waiting for the user's answer. Nothing has been sent.`);
-      case "running": return ok(`The user approved ${r.tool}. It was sent, and the vehicle has not answered yet. Check again in about 30 seconds.`);
+      case "running": return ok(`${r.tool} was sent, and the vehicle has not answered yet. In about 30 seconds, call command_status with request_id "${r.id}". Don't call ${r.tool} again.`);
       case "done": return ok(`Done: the vehicle confirmed ${r.tool}.`);
       case "sent": return ok("Sent. The vehicle does not confirm this command.");
       case "declined": return refuse(`The user did not approve ${r.tool}, so nothing was sent. Don't try again unless they ask for it.`);
@@ -422,6 +466,16 @@ export class User extends DurableObject<Env> {
     }
   }
 }
+
+/** In plain text, because the agent's app shows it. */
+const question = (r: CommandRequest): Question => ({
+  id: r.id,
+  question: [`${findCommand(r.tool)!.title}? Vehicle: ${r.vehicleName && `${r.vehicleName}, `}VIN ${r.vin}.`, WARNINGS[r.tool], "Say no if you didn't ask for this."].filter(Boolean).join(" "),
+});
+
+/** The mode of every command. Off, unless `chosen` clearly says otherwise. */
+const modes = (chosen: Record<string, string>): Modes =>
+  Object.fromEntries(COMMANDS.map((c) => [c.name, MODES.find((m) => Object.hasOwn(chosen, c.name) && m === chosen[c.name]) ?? "off"])) as Modes;
 
 function vehiclesJson(found: Vehicle[]): string {
   return JSON.stringify({

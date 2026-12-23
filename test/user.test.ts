@@ -4,13 +4,14 @@ import { configProblem, type Env } from "../src/env";
 import { FetchNet } from "../src/ford/net";
 import { html } from "../src/html";
 import { Limiter, networkOf } from "../src/limits";
+import type { Answer, Reply } from "../src/mcp";
 import { User } from "../src/user";
 import { FakeNet } from "./fake-net";
 import { fakeState } from "./fake-workers";
 
 const VIN = "1FTFW1ED5NFA00001";
 const env = { PUBLIC_ORIGIN: "https://fordpass.example", TOKEN_KEY: Buffer.alloc(32, 7).toString("base64") } as Env;
-const ALL = ["lock_vehicle", "refresh_vehicle"];
+const ASK = { lock_vehicle: "ask", refresh_vehicle: "ask" };
 
 let net: FakeNet;
 let state: ReturnType<typeof fakeState>;
@@ -21,7 +22,14 @@ let agent: string;
 const later = (seconds: number) => vi.setSystemTime(Date.now() + seconds * 1000);
 const done = (type: string) => JSON.stringify({ _data: { states: { [type]: { commandId: "c", value: { toState: "SUCCESS" } } } } });
 const settle = () => Promise.all(state.background);
-const status = async (id: string) => (await user.agentCall(agent, "command_status", { request_id: id }))!.text;
+const status = async (id: string) => (await use("command_status", { request_id: id })).text;
+
+/** Uses a tool from an app that can show questions. */
+async function use(tool: string, args: Record<string, string> = {}, canAsk = true): Promise<Reply> {
+  const r = await user.agentCall(agent, tool, args, canAsk);
+  if (!r || !("text" in r)) throw new Error("a question, or disconnected");
+  return r;
+}
 
 async function signIn(): Promise<string> {
   const r = await user.signIn("usa", "SECRETidp");
@@ -29,11 +37,17 @@ async function signIn(): Promise<string> {
   return r.secret;
 }
 
+/** Uses a command that needs approval, and returns the id of the question. */
 async function ask(tool = "lock_vehicle"): Promise<string> {
-  const r = await user.agentCall(agent, tool, { vin: VIN });
-  const id = /requests\/([\w-]+)/.exec(r!.text)?.[1];
-  if (!id) throw new Error(r!.text);
-  return id;
+  const r = await user.agentCall(agent, tool, { vin: VIN }, true);
+  if (!r || !("question" in r)) throw new Error(r?.text);
+  return r.id;
+}
+
+/** What the agent is told once its app has sent the user's answer. */
+async function answer(id: string, a: Answer, tool = "lock_vehicle", args: Record<string, string> = {}, who = agent): Promise<string> {
+  const r = await user.agentAnswer(who, tool, args, id, a);
+  return r === null ? "disconnected" : "text" in r ? r.text : "asked again";
 }
 
 beforeEach(async () => {
@@ -48,7 +62,7 @@ beforeEach(async () => {
   state = fakeState("alice");
   user = new User(state as unknown as DurableObjectState, env);
   session = await signIn();
-  await user.setCommands(session, ALL);
+  await user.setCommands(session, ASK);
   agent = await user.addAgent(session, "client", "Agent", "localhost", true);
 });
 
@@ -57,49 +71,122 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("an approval after 5 minutes sends nothing", async () => {
+it("a yes sends the command once, however often it arrives", async () => {
   const id = await ask();
-  later(300);
-  await user.decide(session, id, true);
+  expect(net.count("/commands")).toBe(0);
+  expect(await status(id)).toMatch(/waiting for the user/);
+  net.sockets.push([done("lock")], [done("lock")]);
+  const answers = await Promise.all([answer(id, "yes"), answer(id, "yes"), answer(id, "no")]);
+  expect(answers).toEqual(Array(3).fill("Done: the vehicle confirmed lock_vehicle."));
+  expect(await answer(id, "yes")).toMatch(/^Done/);
+  expect(net.count("/commands")).toBe(1);
+});
+
+it("no, a closed question, a missing answer and a late yes send nothing", async () => {
+  const no = await ask();
+  expect(await answer(no, "no")).toMatch(/did not approve lock_vehicle, so nothing was sent/);
+  expect(await answer(no, "yes")).toMatch(/did not approve/);
+  const closed = await ask();
+  expect(await answer(closed, "none")).toMatch(/did not answer in time, so nothing was sent/);
+  expect(await answer(closed, "yes")).toMatch(/did not answer/);
+  const missing = await ask();
+  expect(await answer(missing, null)).toBe("asked again");
+  later(299);
+  expect(await answer(missing, null)).toBe("asked again");
+  later(1);
+  expect(await answer(missing, "yes")).toMatch(/did not answer in time, so nothing was sent/);
   await settle();
-  expect(await status(id)).toMatch(/did not answer in time/);
   expect(net.count("/commands")).toBe(0);
 });
 
-it("an approval works once", async () => {
+it("an answer counts only for the same command, vehicle and agent", async () => {
   const id = await ask();
-  net.sockets.push([done("lock")], [done("lock")]);
-  await Promise.all([user.decide(session, id, true), user.decide(session, id, true), user.decide(session, id, false)]);
-  await settle();
-  await user.decide(session, id, true);
-  await settle();
+  const other = await user.addAgent(session, "client2", "Other", "localhost", true);
+  expect(await answer(id, "yes", "refresh_vehicle")).toMatch(/doesn't belong/);
+  expect(await answer(id, "yes", "lock_vehicle", { vin: "1FTFW1ED5NFA00002" })).toMatch(/doesn't belong/);
+  expect(await answer(id, "yes", "lock_vehicle", {}, other)).toMatch(/doesn't belong/);
+  expect(await answer("made-up", "yes")).toMatch(/doesn't belong/);
+  expect(net.count("/commands")).toBe(0);
+  expect(await status(id)).toMatch(/waiting/);
+});
+
+it("the question says what will happen to which vehicle", async () => {
+  await user.setCommands(session, { unlock_vehicle: "ask" });
+  expect(await user.agentCall(agent, "unlock_vehicle", {}, true)).toMatchObject({
+    question: `Unlock the doors? Vehicle: Truck, VIN ${VIN}. Anyone near the vehicle can then get in. Say no if you didn't ask for this.`,
+  });
+});
+
+it("an app that can't ask sends nothing, and says why, unless the user allowed the command", async () => {
+  expect(await use("lock_vehicle", {}, false)).toEqual({ isError: true, text: expect.stringMatching(/^Nothing was sent.*can't show them the question.*2026-07-28.*https:\/\/fordpass.example\/\.$/) });
+  expect(net.sent.some((r) => r.url.includes("/garage") || r.url.includes("/commands"))).toBe(false);
+  expect(await user.account(session)).toMatchObject({ requests: [] });
+  await user.setCommands(session, { lock_vehicle: "allow" });
+  net.sockets.push([done("lock")]);
+  expect((await use("lock_vehicle", {}, false)).text).toMatch(/^Done/);
   expect(net.count("/commands")).toBe(1);
-  expect(await status(id)).toMatch(/^Done/);
+});
+
+it("commands are off unless they are clearly turned on, and ones ticked before there were modes ask", async () => {
+  const chosen = async () => Object.fromEntries(Object.entries((await user.account(session)).commands).filter(([, mode]) => mode !== "off"));
+  await user.setCommands(session, { lock_vehicle: "allow", unlock_vehicle: "yes", remote_start: "", not_a_command: "allow" });
+  expect(await chosen()).toEqual({ lock_vehicle: "allow" });
+  expect((await use("unlock_vehicle")).text).toMatch(/turned off, so nothing was sent/);
+  state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(["lock_vehicle", "unlock_vehicle", "gone"]));
+  expect(await chosen()).toEqual({ lock_vehicle: "ask", unlock_vehicle: "ask" });
+  const tools = (await user.agentTools(agent))!.filter((t) => !t.readOnly);
+  expect(tools.map((t) => t.name)).toEqual(["lock_vehicle", "unlock_vehicle"]);
+  expect(tools[0]!.about).toContain("asked to approve");
 });
 
 it("nothing is sent for a disconnected agent or a command turned off meanwhile", async () => {
   const off = await ask();
-  await user.setCommands(session, []);
-  await user.decide(session, off, true);
-  expect(await status(off)).toMatch(/turned off/);
-  await user.setCommands(session, ALL);
+  await user.setCommands(session, {});
+  expect(await answer(off, "yes")).toMatch(/turned off/);
+  await user.setCommands(session, ASK);
   const gone = await ask();
   await user.removeAgent(session, agent);
-  await user.decide(session, gone, true);
+  expect(await answer(gone, "yes")).toBe("disconnected");
   await settle();
   expect(net.count("/commands")).toBe(0);
   expect(await user.agentTools(agent)).toBeNull();
-  expect(await user.agentCall(agent, "vehicle_status", {})).toBeNull();
+  expect(await user.agentCall(agent, "vehicle_status", {}, true)).toBeNull();
+});
+
+it("a command turned off while Ford is asked for the vehicles isn't sent", async () => {
+  await user.setCommands(session, { lock_vehicle: "allow" });
+  const ford = holdFord();
+  const call = use("lock_vehicle");
+  await ford.reached;
+  await user.setCommands(session, {});
+  ford.release();
+  expect((await call).text).toMatch(/turned off/);
+  expect(net.count("/commands")).toBe(0);
+});
+
+it("a call doesn't wait for a slow vehicle, and the result can be read later", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() });
+  const id = await ask();
+  let finish!: () => void;
+  const slow = new Promise<string>((r) => (finish = () => r(done("lock"))));
+  vi.spyOn(FetchNet.prototype, "open").mockResolvedValue({ next: () => slow, close() {} });
+  const reply = answer(id, "yes");
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(await reply).toMatch(new RegExp(`was sent.*not answered yet.*command_status with request_id "${id}"`));
+  finish();
+  await settle();
+  expect(await status(id)).toMatch(/^Done/);
+  expect(net.count("/commands")).toBe(1);
 });
 
 it("a command cut off by a restart ends as unknown, and is not sent again", async () => {
   const id = await ask();
-  await user.decide(session, id, true);
+  await answer(id, "yes");
   await settle();
   state.storage.sql.exec("UPDATE requests SET state = 'running'");
   later(241);
   expect(await status(id)).toMatch(/unknown.*may still be carried out/);
-  await user.decide(session, id, true);
+  await answer(id, "yes");
   await settle();
   expect(net.count("/commands")).toBe(1);
 });
@@ -109,9 +196,7 @@ it("a vehicle is refreshed at most 24 times a day, across Ford sign-ins", async 
     later(600);
     const id = await ask("refresh_vehicle");
     net.sockets.push([done("statusRefresh")]);
-    await user.decide(session, id, true);
-    await settle();
-    expect(await status(id)).toMatch(i < 24 ? /^Done/ : /already refreshed 24 times/);
+    expect(await answer(id, "yes", "refresh_vehicle")).toMatch(i < 24 ? /^Done/ : /already refreshed 24 times/);
   }
   expect(net.count("/commands")).toBe(24);
 });
@@ -124,28 +209,28 @@ it("reads, requests and waiting questions are limited", async () => {
     if (i % 5 === 0) later(3600);
     await ask();
   }
-  for (let i = 0; i < 30; i++) await user.agentCall(agent, "list_vehicles", {});
+  for (let i = 0; i < 30; i++) await use("list_vehicles", {});
   const before = net.sent.length;
-  expect((await user.agentCall(agent, "list_vehicles", {}))!.text).toMatch(/30 times in an hour/);
-  expect((await user.agentCall(agent, "vehicle_status", { vin: VIN }))!.text).toMatch(/30 times in an hour/);
+  expect((await use("list_vehicles", {})).text).toMatch(/30 times in an hour/);
+  expect((await use("vehicle_status", { vin: VIN })).text).toMatch(/30 times in an hour/);
   expect(net.sent.length).toBe(before);
   later(3601);
-  expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(false);
+  expect((await use("list_vehicles", {})).isError).toBe(false);
 });
 
 it("a sign-in that Ford keeps refusing is ended, so no later call reaches Ford until the user signs in again", async () => {
-  await user.agentCall(agent, "list_vehicles", {});
+  await use("list_vehicles", {});
   for (const tool of ["list_vehicles", "vehicle_status"]) {
     if (tool === "list_vehicles") net.on("/garage", [401, {}]);
     // The vehicle service refuses the websocket, and again after the refresh.
     else net.sockets.push(401, 401);
-    expect((await user.agentCall(agent, tool, {}))!.text).toMatch(/just refreshed.*\/ford/);
+    expect((await use(tool, {})).text).toMatch(/just refreshed.*\/ford/);
     expect(await user.account(session)).toMatchObject({ ford: "ended" });
     const sent = net.sent.length;
     const open = vi.mocked(FetchNet.prototype.open).mock.calls.length;
     for (let i = 0; i < 5; i++) {
       for (const [name, args] of [["list_vehicles", {}], ["vehicle_status", {}], ["vehicle_status", { vin: VIN }]] as const) {
-        expect((await user.agentCall(agent, name, args))!.text).toMatch(/Ford ended this session.*\/ford/);
+        expect((await use(name, args)).text).toMatch(/Ford ended this session.*\/ford/);
       }
     }
     expect(net.sent.length).toBe(sent);
@@ -153,7 +238,7 @@ it("a sign-in that Ford keeps refusing is ended, so no later call reaches Ford u
     net.on("/garage", [207, [{ vin: VIN, profile: {} }]]);
     later(3601);
     await signIn();
-    expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(false);
+    expect((await use("list_vehicles", {})).isError).toBe(false);
   }
 });
 
@@ -161,7 +246,7 @@ it("a refused token is not sent again while Ford fails to refresh it", async () 
   net.on("/garage", [401, {}]).on("cat-with-refresh-token", [503, {}]);
   // The answers are looked up in order, and the sign-in's entry matches every token request.
   net.answers.delete("api/token/v2");
-  for (let i = 0; i < 8; i++) expect((await user.agentCall(agent, "list_vehicles", {}))!.isError).toBe(true);
+  for (let i = 0; i < 8; i++) expect((await use("list_vehicles", {})).isError).toBe(true);
   expect([net.count("/garage"), net.count("cat-with-refresh-token")]).toEqual([1, 3]);
   expect(await user.account(session)).toMatchObject({ ford: "connected" });
 });
@@ -170,7 +255,7 @@ it("a vehicle that isn't in the user's garage never reaches the vehicle service"
   const other = "1FTFW1ED5NFA00002";
   const open = vi.mocked(FetchNet.prototype.open);
   for (const tool of ["vehicle_status", "lock_vehicle", "vehicle_status"]) {
-    expect(await user.agentCall(agent, tool, { vin: other })).toMatchObject({ isError: true, text: expect.stringContaining("no vehicle with that `vin`") });
+    expect(await use(tool, { vin: other })).toMatchObject({ isError: true, text: expect.stringContaining("no vehicle with that `vin`") });
   }
   expect(open).not.toHaveBeenCalled();
   // The garage was read once and remembered.
@@ -178,8 +263,8 @@ it("a vehicle that isn't in the user's garage never reaches the vehicle service"
   expect(await user.account(session)).toMatchObject({ ford: "connected", requests: [] });
   // A vehicle added since is known after list_vehicles.
   net.on("/garage", [207, [{ vin: VIN, profile: {} }, { vin: other, profile: {} }]]);
-  await user.agentCall(agent, "list_vehicles", {});
-  await user.agentCall(agent, "vehicle_status", { vin: other });
+  await use("list_vehicles", {});
+  await use("vehicle_status", { vin: other });
   expect(open).toHaveBeenCalledTimes(1);
 });
 
@@ -187,8 +272,8 @@ it("signing in again keeps the account and the other browsers, and replaces Ford
   net.on("api/token/v2", [200, { access_token: "SECRETnewer", refresh_token: "SECRETrefresh2", expires_in: 31_000_000 }]);
   const other = await signIn();
   expect(other).not.toBe(session);
-  for (const s of [session, other]) expect(await user.account(s)).toMatchObject({ ford: "connected", commands: ALL, agents: [{ id: agent }] });
-  await user.agentCall(agent, "list_vehicles", {});
+  for (const s of [session, other]) expect(await user.account(s)).toMatchObject({ ford: "connected", commands: ASK, agents: [{ id: agent }] });
+  await use("list_vehicles", {});
   expect(net.sent.at(-1)!.headers["auth-token"]).toBe("SECRETnewer");
   await user.logout(other);
   expect([await user.hasSession(other), await user.hasSession(session)]).toEqual([false, true]);
@@ -204,7 +289,7 @@ it("a Ford account signs in at most 10 times an hour, and a failed sign-in chang
   const sent = net.sent.length;
   await expect(signIn()).rejects.toThrow("Too many sign-ins in an hour; try again later.");
   expect(net.sent.length).toBe(sent);
-  expect(await user.account(session)).toMatchObject({ ford: "connected", commands: ALL });
+  expect(await user.account(session)).toMatchObject({ ford: "connected", commands: ASK });
   const nobody = fakeState("nobody");
   expect(await new User(nobody as unknown as DurableObjectState, env).signIn("usa", "SECRETidp")).toEqual({ problem: "Ford gave no token (HTTP 500)." });
   expect(nobody.storage.sql.exec("SELECT name FROM sqlite_master").toArray()).toEqual([]);
@@ -257,7 +342,7 @@ it("secrets are compared in full", () => {
 it("every website method refuses a session that is wrong, old or signed out", async () => {
   const calls = (s: string): Promise<unknown>[] => [
     user.logout(s), user.logout(s, true), user.account(s), user.fordDisconnect(s),
-    user.setCommands(s, ALL), user.addAgent(s, "c", "n", "h", false), user.removeAgent(s, agent), user.request(s, "x"), user.decide(s, "x", true),
+    user.setCommands(s, ASK), user.addAgent(s, "c", "n", "h", false), user.removeAgent(s, agent),
   ];
   const refused = async (s: string) => {
     for (const r of await Promise.allSettled(calls(s))) expect(r).toMatchObject({ status: "rejected", reason: { message: "no such session" } });
@@ -269,7 +354,7 @@ it("every website method refuses a session that is wrong, old or signed out", as
 
 it("disconnecting Ford and deleting the account remove the tokens", async () => {
   await user.fordDisconnect(session);
-  expect((await user.agentCall(agent, "vehicle_status", { vin: VIN }))!.text).toMatch(/No Ford account is connected.*\/ford/);
+  expect((await use("vehicle_status", { vin: VIN })).text).toMatch(/No Ford account is connected.*\/ford/);
   await expect(ask()).rejects.toThrow("No Ford account");
   await user.destroy();
   expect(await user.hasSession(session)).toBe(false);

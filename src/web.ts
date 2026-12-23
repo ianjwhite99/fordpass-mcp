@@ -209,7 +209,7 @@ ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 <h2>Commands</h2>
 <p>Choose what agents may do. These choices apply to every agent you connect.</p>
 <ul>
-<li><strong>Ask me</strong> shows you a yes-or-no question in the agent's app each time. If the app can't show it, nothing is sent.</li>
+<li><strong>Ask me</strong> shows you a yes-or-no question in the agent's app each time. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there.</li>
 <li><strong>Allow without asking</strong> lets the agent decide. It could unlock or start your vehicle by mistake.</li>
 </ul>
 <form method="post" action="/commands">
@@ -242,7 +242,7 @@ ${recent.length > 0 && html`<section>
 const MODE_WORDS: Record<Mode, string> = { off: "Off", ask: "Ask me", allow: "Allow without asking" };
 
 const STATE_WORDS: Record<CommandRequest["state"], string> = {
-  waiting: "Waiting for your answer", declined: "Declined", expired: "Not answered", running: "Running", done: "Done", sent: "Sent", failed: "Failed", unknown: "Result unknown",
+  waiting: "Waiting for your answer", waiting_in_chat: "Waiting for your answer", declined: "Declined", expired: "Not answered", running: "Running", done: "Done", sent: "Sent", failed: "Failed", unknown: "Result unknown",
 };
 
 function fordSummary(a: Account, v: Visitor): Html {
@@ -371,7 +371,7 @@ function commandLines(commands: Modes): Html {
   const titles = (mode: Mode): string => COMMANDS.filter((c) => commands[c.name] === mode).map((c) => c.title.toLowerCase()).join(", ");
   const [ask, allow] = [titles("ask"), titles("allow")];
   if (!ask && !allow) return html`<li>Use no commands, because they are all off. You can turn them on later in the settings.</li>`;
-  return html`${allow && html`<li><strong>Without asking you:</strong> ${allow}</li>`}${ask && html`<li>After you say yes in its app: ${ask}</li>`}`;
+  return html`${allow && html`<li><strong>Without asking you:</strong> ${allow}</li>`}${ask && html`<li>After you say yes in its app, or to the agent in the chat if the app can't ask: ${ask}</li>`}`;
 }
 
 /** The name an app chose for itself, without line breaks or characters that change the text around it. */

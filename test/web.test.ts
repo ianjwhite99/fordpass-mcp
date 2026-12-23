@@ -621,7 +621,7 @@ it("the page that connects an agent names what it may do without asking", async 
   await browser.submit(await browser.get("/"), "/commands", [["lock_vehicle", "ask"], ["unlock_vehicle", "allow"]]);
   const { text } = await browser.get(path);
   expect(text).toContain("<strong>Without asking you:</strong> unlock the doors</li>");
-  expect(text).toContain("After you say yes in its app: lock the doors</li>");
+  expect(text).toContain("After you say yes in its app, or to the agent in the chat if the app can't ask: lock the doors</li>");
 });
 
 it("the website no longer answers for an agent's command", async () => {

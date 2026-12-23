@@ -7,6 +7,8 @@ export interface Tool {
   /** The arguments it takes, all of them text. Any other is refused, so a misspelt one is never ignored. */
   args: { name: string; about: string; required: boolean }[];
   readOnly: boolean;
+  /** Whether the user has to say yes each time. */
+  asks?: boolean;
 }
 
 export interface CommandTool extends Tool {
@@ -15,7 +17,7 @@ export interface CommandTool extends Tool {
   title: string;
 }
 
-/** Whether agents may use a command: never, after the user says yes in the agent's app, or freely. */
+/** Whether agents may use a command: never, after the user says yes, or freely. */
 export const MODES = ["off", "ask", "allow"] as const;
 export type Mode = (typeof MODES)[number];
 
@@ -46,8 +48,21 @@ export const WARNINGS: Partial<Record<Command, string>> = {
 
 /** The command as an agent sees it in this mode. */
 export const inMode = (c: CommandTool, mode: Mode): Tool => ({
-  ...c, about: `${c.about} ${mode === "ask" ? "The user is asked to approve it before it is sent." : "It is sent at once, without asking the user."}`,
+  ...c, asks: mode === "ask", about: `${c.about} ${mode === "ask" ? "The user is asked to approve it before it is sent." : "It is sent at once, without asking the user."}`,
 });
+
+/** The argument that says the user agreed in the chat. Only apps that can't show a question have it. */
+export const CODE = "confirmation_code";
+
+/**
+ * The tool as an app sees it that can't show the user a question, so that the agent has to ask in the chat. Every
+ * command takes the code, because apps may keep an old tool list after the user changes a command's mode.
+ */
+export const forChat = (t: Tool): Tool => t.readOnly ? t : {
+  ...t,
+  about: t.asks ? `${t.about} This app can't ask them, so you have to: the first call sends nothing and returns the question and a code.` : t.about,
+  args: [...t.args, { name: CODE, about: "Leave it out, unless an earlier call of this tool returned a code and the user has since said yes in the chat.", required: false }],
+};
 
 export const findCommand = (name: string): CommandTool | undefined => COMMANDS.find((c) => c.name === name);
 

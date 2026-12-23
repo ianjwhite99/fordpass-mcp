@@ -97,7 +97,7 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 3. Approve the agent on the page that follows.
 4. Commands are off. On the settings page, `https://fordpass.dorne.dev`, choose for each one:
    - **Off:** agents can't use it.
-   - **Ask me:** your agent's app shows you a yes-or-no question each time, and the command is sent only if you say yes.
+   - **Ask me:** your agent's app shows you a yes-or-no question each time, and the command is sent only if you say yes. If the app can't show one, the agent is told to ask you in the chat, and the server relies on it to really do so.
    - **Allow without asking:** the agent decides. Your app may still ask you before it uses a tool, which this server neither sees nor controls.
 
    The choices apply to every agent you connect. Commands you ticked before there were these choices are set to **Ask me**.
@@ -108,9 +108,11 @@ A browser stays signed in for 30 days, so another agent in the same browser only
 
 ### Apps that can ask you
 
-"Ask me" needs an app that supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. This has been tested with the official MCP client, but not with Claude itself yet.
+For "Ask me", the app itself shows the question if it supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. This has been tested with the official MCP client, but not with Claude itself yet.
 
-In an app that can't ask, an "Ask me" command isn't sent, and the agent is told why. Reading the vehicle's status works in either case.
+In any other app, the agent has to ask you in the chat. Its first call sends nothing. The server answers with the question, which names the command and the vehicle, and a confirmation code, and tells the agent to call again with the code only after you say yes. **The server can't see the chat, so it relies on the agent to really ask you.** An agent that ignores this, or runs with nobody there, could confirm the command itself. If that is too much trust for a command, turn it off, or use an app that shows the question.
+
+If such an app says that it doesn't know `confirmation_code`, it still has an old list of tools. Reconnect it.
 
 ### Accounts from before
 
@@ -134,8 +136,9 @@ Everything from `lock_vehicle` down is a command.
 
 ## How it stays safe
 
-- **Approval.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again with a clear yes within 5 minutes, from the same agent and for the same command and vehicle. A yes works once. The model can't give it, because it only fills in the tool's arguments, and none of them approves anything.
-- **Its limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest app could make up a yes. Connect only apps you trust, and leave commands off that you don't need.
+- **Approval in the app.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again with a clear yes within 5 minutes, from the same agent and for the same command and vehicle. A yes works once. The model can't give it, because it only fills in the tool's arguments, and none of them approves anything.
+- **Approval in the chat.** In an app that can't show the question, the agent asks instead. The first call never sends. It returns a random code that works once, within 5 minutes, for the same user, agent connection, command and vehicle. The code proves that there was a first call, not that you were asked: the model has the code, so here the server relies on the agent. Apps that can show the question don't get a code and can't use one.
+- **The app's limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest app could make up a yes. Connect only apps you trust, and leave commands off that you don't need.
 - **Browsers.** An agent that controls your signed-in browser can do whatever you can. So can anyone who can sign in to your FordPass account, and people who share one share the account here.
 - **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. Whoever runs the server has `TOKEN_KEY` and could decrypt them.
 - **Each user** has a separate Durable Object. An agent's token leads to one user's object only.
@@ -172,7 +175,7 @@ Requests are also limited in size: 64 KB for `/mcp` and the website's forms, and
 
 The free plan also allows only 1,000 KV writes a day in total. Connecting an agent takes a few, and one that is in use all day takes about 12 to renew its access, so expect trouble at about 80 such agents. The paid plan has no daily limit. The free plan's limit of 10 ms of CPU time a request hasn't been checked on Cloudflare.
 
-The server speaks MCP versions 2025-03-26 to 2025-11-25 and 2026-07-28. Only the last one lets it ask the user something.
+The server speaks MCP versions 2025-03-26 to 2025-11-25 and 2026-07-28. Only the last one lets it have the app ask the user something.
 
 ## Test
 

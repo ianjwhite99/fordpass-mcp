@@ -117,10 +117,98 @@ it("the question says what will happen to which vehicle", async () => {
   });
 });
 
-it("an app that can't ask sends nothing, and says why, unless the user allowed the command", async () => {
-  expect(await use("lock_vehicle", {}, false)).toEqual({ isError: true, text: expect.stringMatching(/^Nothing was sent.*can't show them the question.*2026-07-28.*https:\/\/fordpass.example\/\.$/) });
-  expect(net.sent.some((r) => r.url.includes("/garage") || r.url.includes("/commands"))).toBe(false);
-  expect(await user.account(session)).toMatchObject({ requests: [] });
+/** Uses a command from an app that can't show questions, and returns the code for the yes in the chat. */
+async function askInChat(tool = "lock_vehicle", args: Record<string, string> = {}): Promise<string> {
+  const { text, isError } = await use(tool, args, false);
+  const code = /confirmation_code "([\w-]{22})"/.exec(text)?.[1];
+  if (isError || !code) throw new Error(text);
+  return code;
+}
+const confirm = async (code: string, tool = "lock_vehicle", args: Record<string, string> = {}) => (await use(tool, { ...args, confirmation_code: code }, false)).text;
+
+it("without elicitation, the first call sends nothing and has the agent ask, and the confirmed call sends once", async () => {
+  await user.setCommands(session, { unlock_vehicle: "ask" });
+  const first = await use("unlock_vehicle", {}, false);
+  expect(first.isError).toBe(false);
+  expect(first.text).toMatch(/^Nothing was sent\..*you have to ask them in the chat/);
+  expect(first.text).toContain(`"Unlock the doors? Vehicle: Truck, VIN ${VIN}. Anyone near the vehicle can then get in.`);
+  expect(first.text).toMatch(new RegExp(`Only if they clearly say yes, call unlock_vehicle again with vin "${VIN}" and confirmation_code "[\\w-]{22}"`));
+  const code = /confirmation_code "([\w-]+)"/.exec(first.text)![1]!;
+  expect(await status(code)).toMatch(/waiting for the user/);
+  // However often it calls without the code, and with an empty one, which some models fill in.
+  await askInChat("unlock_vehicle");
+  await askInChat("unlock_vehicle", { confirmation_code: "" });
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+
+  net.sockets.push([done("unlock")], [done("unlock")]);
+  const both = await Promise.all([confirm(code, "unlock_vehicle", { vin: VIN }), confirm(code, "unlock_vehicle", { vin: VIN })]);
+  expect(both).toEqual(["Done: the vehicle confirmed unlock_vehicle.", expect.stringMatching(/already used, so nothing was sent this time/)]);
+  expect(await confirm(code, "unlock_vehicle")).toMatch(/already used/);
+  await settle();
+  expect(net.count("/commands")).toBe(1);
+});
+
+it("a code expires after 5 minutes", async () => {
+  const code = await askInChat();
+  later(300);
+  expect(await confirm(code)).toMatch(/has expired, so nothing was sent/);
+  const inTime = await askInChat();
+  later(299);
+  net.sockets.push([done("lock")]);
+  expect(await confirm(inTime)).toMatch(/^Done/);
+  expect(net.count("/commands")).toBe(1);
+});
+
+it("a code counts only for the same user, agent, command and vehicle", async () => {
+  const second = "1FTFW1ED5NFA00002";
+  net.on("/garage", [207, [{ vin: VIN, nickname: "Truck", profile: {} }, { vin: second, profile: {} }]]);
+  const code = await askInChat("lock_vehicle", { vin: VIN });
+  const other = await user.addAgent(session, "client2", "Other", "localhost", true);
+  const wrong = /doesn't belong to this command and vehicle, so nothing was sent/;
+  expect(await confirm(code, "refresh_vehicle", { vin: VIN })).toMatch(wrong);
+  expect(await confirm(code, "lock_vehicle", { vin: second })).toMatch(wrong);
+  expect(await confirm("made-up", "lock_vehicle", { vin: VIN })).toMatch(wrong);
+  expect(await user.agentCall(other, "lock_vehicle", { vin: VIN, confirmation_code: code }, false)).toEqual({ isError: true, text: expect.stringMatching(wrong) });
+
+  const bob = new User(fakeState("bob") as unknown as DurableObjectState, env);
+  const signedIn = await bob.signIn("usa", "SECRETidp");
+  if ("problem" in signedIn) throw new Error(signedIn.problem);
+  await bob.setCommands(signedIn.secret, ASK);
+  const bobs = await bob.addAgent(signedIn.secret, "client", "Agent", "localhost", true);
+  expect(await bob.agentCall(bobs, "lock_vehicle", { vin: VIN, confirmation_code: code }, false)).toEqual({ isError: true, text: expect.stringMatching(wrong) });
+
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+  // None of that used it up.
+  net.sockets.push([done("lock")]);
+  expect(await confirm(code, "lock_vehicle", { vin: VIN })).toMatch(/^Done/);
+});
+
+it("a code does nothing for a command turned off meanwhile, or a disconnected agent", async () => {
+  const off = await askInChat();
+  await user.setCommands(session, {});
+  expect(await confirm(off)).toMatch(/turned off, so nothing was sent/);
+  expect((await use("lock_vehicle", {}, false)).text).toMatch(/turned off, so nothing was sent/);
+  await user.setCommands(session, ASK);
+  expect(await confirm(off)).toMatch(/already used/);
+  const gone = await askInChat();
+  await user.removeAgent(session, agent);
+  expect(await user.agentCall(agent, "lock_vehicle", { confirmation_code: gone }, false)).toBeNull();
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+});
+
+it("a code can't stand in for the app's own question, nor the other way round", async () => {
+  const code = await askInChat();
+  expect(await user.agentCall(agent, "lock_vehicle", { confirmation_code: code }, true)).toHaveProperty("question");
+  expect(await answer(code, "yes")).toMatch(/waiting for the user/);
+  expect(await confirm(await ask())).toMatch(/doesn't belong/);
+  await settle();
+  expect(net.count("/commands")).toBe(0);
+});
+
+it("a command that the user allowed is sent at once from any app", async () => {
   await user.setCommands(session, { lock_vehicle: "allow" });
   net.sockets.push([done("lock")]);
   expect((await use("lock_vehicle", {}, false)).text).toMatch(/^Done/);

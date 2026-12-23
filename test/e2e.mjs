@@ -234,24 +234,32 @@ step("no, a closed question and a disabled command send nothing", async () => {
   assert.equal(ford.commands.length, 1);
 });
 
-step("an app that can't show questions sends nothing, unless the user allowed the command", async () => {
+step("an app that can't show questions has the agent ask in the chat, and sends once after the yes", async () => {
   await choose(alice, { lock_vehicle: "ask" });
   const old = new OldClient({ name: "Old app", version: "1" }, { capabilities: { elicitation: {} } });
   await old.connect(new OldTransport(new URL(`${origin}/mcp`), { authProvider: a1.auth }));
   const silent = new Client({ name: "Silent app", version: "1" }, { versionNegotiation: { mode: "auto" } });
   await silent.connect(a1.transport());
+  const lock = async (client, args = {}) => (await client.callTool({ name: "lock_vehicle", arguments: args })).content[0].text;
   for (const client of [old, silent]) {
-    const r = await client.callTool({ name: "lock_vehicle", arguments: {} });
-    assert.ok(r.isError);
-    assert.match(r.content[0].text, /^Nothing was sent.*can't show them the question/);
+    const sent = ford.commands.length;
+    const text = await lock(client);
+    assert.match(text, /^Nothing was sent.*ask them in the chat.*Lock the doors\?.*Work truck/);
+    const [, vin, confirmation_code] = /with vin "(\w+)" and confirmation_code "([\w-]+)"/.exec(text);
+    assert.equal(vin, VIN);
+    assert.match(await lock(client, { vin, confirmation_code: "made-up" }), /doesn't belong/);
+    assert.equal(ford.commands.length, sent);
+    assert.match(await lock(client, { vin, confirmation_code }), /^Done/);
+    assert.match(await lock(client, { vin, confirmation_code }), /already used/);
+    assert.equal(ford.commands.length, sent + 1);
   }
-  assert.equal(ford.commands.length, 1);
+  assert.equal(ford.commands.length, 3);
   await choose(alice, { lock_vehicle: "allow" });
   const asked = a1.questions.length;
   assert.match((await old.callTool({ name: "lock_vehicle", arguments: {} })).content[0].text, /^Done/);
   assert.match((await a1.call("lock_vehicle")).text, /^Done/);
   assert.equal(a1.questions.length, asked);
-  assert.equal(ford.commands.length, 3);
+  assert.equal(ford.commands.length, 5);
 });
 
 step("failed and cut-off commands", async () => {
@@ -262,7 +270,7 @@ step("failed and cut-off commands", async () => {
   ford.dropCommands = true;
   assert.match((await a1.command("lock_vehicle", YES)).text, /unknown.*may still be carried out/);
   await sleep(500);
-  assert.equal(ford.commands.length, 5, "a command whose answer was lost must not be sent again");
+  assert.equal(ford.commands.length, 7, "a command whose answer was lost must not be sent again");
   ford.dropCommands = false;
 });
 

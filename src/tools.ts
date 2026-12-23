@@ -19,6 +19,8 @@ export interface CommandTool extends Tool {
   name: Command;
   /** For the settings page and the question to the user. */
   title: string;
+  /** Where it stands on the settings page. */
+  group: string;
 }
 
 /**
@@ -30,20 +32,20 @@ export type Mode = (typeof MODES)[number];
 
 const VIN = { name: "vin", about: "The vehicle's VIN. Leave it out if the account has only one vehicle.", required: false };
 
-const command = (name: Command, title: string, about: string, sensitive = false): CommandTool => ({
-  name, title, about, args: [VIN], readOnly: false, sensitive,
+const command = (group: string, name: Command, title: string, about: string, sensitive = false): CommandTool => ({
+  group, name, title, about, args: [VIN], readOnly: false, sensitive,
 });
 
 export const COMMANDS: readonly CommandTool[] = [
-  command("lock_vehicle", "Lock the doors", "Locks the doors."),
-  command("unlock_vehicle", "Unlock the doors", "Unlocks the doors. Anyone nearby can then get in.", true),
-  command("remote_start", "Start the engine or climate", "Starts the engine or climate remotely. Never use it for a vehicle in a closed garage.", true),
-  command("cancel_remote_start", "Stop a remote start", "Stops a remote start."),
-  command("horn_and_lights", "Sound the horn and flash the lights", "Sounds the horn and flashes the lights for about 3 seconds."),
-  command("refresh_vehicle", "Wake the vehicle for fresh data", "Wakes the vehicle so it reports fresh data. It drains the 12 V battery a little and is limited to 24 a day."),
-  command("charge_start", "Start charging", "Starts charging a plugged-in electric vehicle."),
-  command("charge_pause", "Pause charging", "Pauses charging."),
-  command("charge_cancel", "Stop charging", "Stops charging."),
+  command("Doors", "lock_vehicle", "Lock the doors", "Locks the doors."),
+  command("Doors", "unlock_vehicle", "Unlock the doors", "Unlocks the doors. Anyone nearby can then get in.", true),
+  command("Engine and climate", "remote_start", "Start the engine or climate", "Starts the engine or climate remotely. Never use it for a vehicle in a closed garage.", true),
+  command("Engine and climate", "cancel_remote_start", "Stop a remote start", "Stops a remote start."),
+  command("Vehicle", "horn_and_lights", "Sound the horn and flash the lights", "Sounds the horn and flashes the lights for about 3 seconds."),
+  command("Vehicle", "refresh_vehicle", "Wake the vehicle for fresh data", "Wakes the vehicle so it reports fresh data. It drains the 12 V battery a little and is limited to 24 a day."),
+  command("Charging", "charge_start", "Start charging", "Starts charging a plugged-in electric vehicle."),
+  command("Charging", "charge_pause", "Pause charging", "Pauses charging."),
+  command("Charging", "charge_cancel", "Stop charging", "Stops charging."),
 ];
 
 /** What the user should know before saying yes. */

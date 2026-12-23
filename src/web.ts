@@ -8,7 +8,7 @@ import { findRegion, REGIONS } from "./ford/regions";
 import { Html, html, page, redirect, STYLE } from "./html";
 import { LIMITS } from "./limits";
 import { finishSignIn, PENDING_COOKIE, readSignIn, type Started, startSignIn } from "./signin";
-import { COMMANDS, findCommand, type Mode, MODES } from "./tools";
+import { COMMANDS, type CommandTool, findCommand, type Mode, MODES, WARNINGS } from "./tools";
 import { type Account, type CommandRequest, type Modes, SESSION_S, type User } from "./user";
 
 export const SCOPE = "vehicle";
@@ -43,7 +43,7 @@ function setCookie(name: string, value: string, maxAgeS: number, headers = new H
 /** `secret` is a cookie that no page or script can read. */
 const csrfOf = (secret: string): Promise<string> => sha256(`csrf/${secret}`);
 const hidden = (name: string, value: string): Html => html`<input type="hidden" name="${name}" value="${value}">`;
-const error = (text: string | null): Html | null => (text ? html`<p class="error" role="alert">${text}</p>` : null);
+const error = (text: string | null): Html | null => (text ? html`<p class="message error" role="alert">${text}</p>` : null);
 
 /** Where to go on after signing in: only to the page that an agent sends people to, in printable ASCII. */
 const safeNext = (next: string): string => (/^\/authorize\?[!-~]*$/.test(next) ? next : "/");
@@ -59,7 +59,7 @@ function ago(at: number): string {
 }
 
 const messagePage = (title: string, text: string, status: number, headers?: Headers): Response =>
-  page(title, html`<h1>${title}</h1><p>${text}</p><p><a class="button plain" href="/">Go to the start page</a></p>`, headers ? { status, headers } : { status });
+  page(title, html`<p>${text}</p><p><a class="button plain" href="/">Go to the start page</a></p>`, headers ? { status, headers } : { status });
 
 const retryAfter = (waitS: number): Headers => new Headers({ "Retry-After": String(waitS) });
 
@@ -105,7 +105,7 @@ async function get(request: Request, url: URL, env: Env): Promise<Response> {
   if (path === "/ford") return signInPage(request, env, safeNext(url.searchParams.get("next") ?? ""));
   if (!v) return signInPage(request, env, safeNext(path + url.search));
   if (path === "/authorize") return consentPage(request, url, env, v);
-  return homePage(env, v);
+  return homePage(env, v, url.searchParams.has("saved") ? html`<p class="message done" role="status">Your permissions are saved.</p>` : null);
 }
 
 interface SignInOptions {
@@ -127,21 +127,30 @@ async function signInPage(request: Request, env: Env, next: string, { problem, s
   setCookie(PENDING_COOKIE, s.sealed, PENDING_MAX_AGE_S, headers);
   const csrf = hidden("csrf", await csrfOf(s.sealed));
   const { scheme, label } = findRegion(s.region)!;
-  const why = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
-    : "Let an AI agent check your Ford and send it commands, such as unlocking the doors. Your agent's app decides when to ask you first. Sign in with your FordPass account.";
+  const lede = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
+    : "Let your AI agent check your Ford and send it commands, such as locking the doors or starting the climate. Sign in with your FordPass account.";
   return page("Sign in with Ford", html`
-<h1>Sign in with Ford</h1>
-<p>${why}</p>
 ${error(problem ?? null)}
-<p><strong>Use a computer, with Chrome or Edge.</strong> A phone can't show the link you need to copy.</p>
-<section class="notice">
+<div class="columns sign-in">
+<section>
 <h2>Before you start</h2>
-<p>This uses Ford's private app service. Ford may block it or lock your FordPass account, and then the FordPass app stops working for you too. A second FordPass account that shares the vehicle is safer.</p>
-<p>You type your password only on Ford's site. This site keeps the access Ford gives it, encrypted, and whoever runs this site could use it. Go on only if you trust them.</p>
+<dl>
+<dt>Use a computer, with Chrome or Edge</dt>
+<dd class="quiet">A phone can't show the link you need to copy.</dd>
+<dt>Your password stays with Ford</dt>
+<dd class="quiet">You type it only on Ford's site. This site keeps the token Ford gives it, encrypted, and whoever runs this site could use it. Go on only if you trust them.</dd>
+<dt>Ford could lock your account</dt>
+<dd class="quiet">This uses Ford's private app service. If Ford blocks it or locks your account, the FordPass app stops working for you too. A second FordPass account that shares the vehicle is safer.</dd>
+<dt>Your agent's app decides when to ask you</dt>
+<dd class="quiet">Commands work at once, unlocking and starting included. You can limit them after you sign in.</dd>
+</dl>
 </section>
+<div>
+<h2>How to get your vehicle's token</h2>
+<p class="quiet">After you sign in, Ford sends your browser a link with a one-time code. Paste that link here, and this site trades it for the token that lets your agent reach your vehicle.</p>
 <ol class="steps">
 <li>
-<h2>Open Ford's sign-in page</h2>
+<h3>Open Ford's sign-in page</h3>
 <p>It opens in a new tab. <strong>Don't sign in yet.</strong></p>
 <a href="${s.url}" class="button" target="_blank" rel="noreferrer noopener">Open Ford's sign-in page</a>
 <details>
@@ -155,7 +164,7 @@ ${csrf}${hidden("next", next)}
 </details>
 </li>
 <li>
-<h2>Sign in there and copy the link</h2>
+<h3>Sign in there and copy the link</h3>
 <ol>
 <li>In Ford's tab, press <span class="keys"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd></span>. On a Mac, press <span class="keys"><kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>J</kbd></span>. A panel opens.</li>
 <li>At the top of the panel, choose <strong>Network</strong>. If you don't see it, it's under <strong>»</strong>. Keep the panel open.</li>
@@ -163,7 +172,18 @@ ${csrf}${hidden("next", next)}
 <li>Near the end of the list, find the line with a name that starts with <span class="keys"><code>?state=</code></span> or <span class="keys"><code>?code=</code></span>. It may be red and say “(canceled)”. That's expected too.</li>
 <li>Right-click that line, then choose <strong>Copy</strong> and <strong>Copy URL</strong>.</li>
 </ol>
-<p>Paste it only here. Don't send it to anyone, or to an AI agent.</p>
+<figure>
+<div class="panel" aria-hidden="true">
+<p class="tabs"><span>Elements</span><span>Console</span><span class="on">Network</span><span>»</span></p>
+<ul>
+<li><span>authorize?redirect_uri=…</span><span>200</span></li>
+<li><span>confirmed?rememberMe=…</span><span>302</span></li>
+<li class="hit"><span>?state=…</span><span>(canceled)</span><span class="menu"><span>Copy</span><span class="on">Copy URL</span></span></li>
+</ul>
+</div>
+<figcaption>An example of the panel. Yours has more lines.</figcaption>
+</figure>
+<p><strong>Paste it only here.</strong> Don't send it to anyone, or to an AI agent.</p>
 <details>
 <summary>Can't find that line?</summary>
 <ul>
@@ -174,7 +194,7 @@ ${csrf}${hidden("next", next)}
 </details>
 </li>
 <li>
-<h2>Paste it here</h2>
+<h3>Paste it here</h3>
 <form method="post" action="/ford/finish">
 ${csrf}${hidden("next", next)}
 <label for="link">The link you copied</label>
@@ -184,15 +204,18 @@ ${csrf}${hidden("next", next)}
 </form>
 </li>
 </ol>
-<p class="quiet"><strong>Been here before?</strong> The steps are the same every time. This browser then stays signed in for ${SESSION_S / 86_400} days.</p>`, { status, headers });
+<p class="quiet"><strong>Been here before?</strong> The steps are the same every time. This browser then stays signed in for ${SESSION_S / 86_400} days.</p>
+</div>
+</div>`, { status, headers, lede, wide: true });
 }
 
-async function homePage(env: Env, v: Visitor, problem: string | null = null): Promise<Response> {
+async function homePage(env: Env, v: Visitor, message: Html | null = null): Promise<Response> {
   const a = await v.user.account(v.secret);
   const recent = a.requests.slice(0, 10);
   return page("Settings", html`
-<h1>Settings</h1>
-${error(problem)}
+${message}
+<div class="columns settings">
+<div>
 <section>
 <h2>Ford account</h2>
 ${fordSummary(a, v)}
@@ -205,25 +228,37 @@ ${a.agents.length > 0 && html`<ul class="rows">${a.agents.map((g) => html`
 <li><div>${g.name}<br><span class="quiet small">${g.host}, connected ${ago(g.connectedAt)}, ${g.usedAt ? `used ${ago(g.usedAt)}` : "not used yet"}</span></div>
 <form method="post" action="/agents/remove">${hidden("csrf", v.csrf)}${hidden("id", g.id)}<button class="danger">Disconnect</button></form></li>`)}</ul>`}
 </section>
+</div>
+<div class="main">
 <section>
-<h2>Commands</h2>
-<p>Your agent's app has its own permission setting for each command, and that decides whether it asks you first. Here you can set a limit for every agent you connect, or lift one:</p>
-<ul>
-<li><strong>Allow</strong> sends the command as soon as the app does. This site tells the app that unlocking and starting are sensitive, but if the app doesn't ask you, such as in an auto mode, nothing else will. An agent could then do either by mistake.</li>
-<li><strong>Ask me</strong> adds a yes-or-no question from this site each time, even if the app is set to always allow. If the app can't show one, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there. Once an app has been able to show the question, a yes in its chat no longer counts.</li>
-<li><strong>Off</strong> refuses the command, whatever the app allows.</li>
-</ul>
+<h2>Permissions</h2>
+<p>Your agent's app has its own permission setting for each command, and that decides whether it asks you first. What you choose here applies to every agent you connect.</p>
+<dl class="modes-help">
+<div><dt>Allow</dt>
+<dd class="quiet">Sent as soon as the app does. If the app doesn't ask you, such as in an auto mode, nothing else will, and an agent could unlock or start your vehicle by mistake.</dd></div>
+<div><dt>Ask me</dt>
+<dd class="quiet">This site adds a yes-or-no question each time, even if the app is set to always allow.</dd></div>
+<div><dt>Off</dt>
+<dd class="quiet">Refused, whatever the app allows.</dd></div>
+</dl>
+<details>
+<summary>What “Ask me” can't promise</summary>
+<p>If the app can't show the question, the agent is told to ask you in the chat. This site can't check that it really did, so it relies on the agent there. Once an app has been able to show the question, a yes in its chat no longer counts.</p>
+</details>
 <form method="post" action="/commands">
 ${hidden("csrf", v.csrf)}
-${COMMANDS.map((c) => html`<div class="choice"><label for="${c.name}">${c.title}</label>
-<select id="${c.name}" name="${c.name}">${MODES.map((m) => html`<option value="${m}"${m === a.commands[c.name] && html` selected`}>${MODE_WORDS[m]}</option>`)}</select></div>`)}
-<button>Save commands</button>
+${[...new Set(COMMANDS.map((c) => c.group))].map((group) => html`<fieldset>
+<legend>${group}</legend>
+${COMMANDS.filter((c) => c.group === group).map((c) => permission(c, a.commands[c.name]))}
+</fieldset>`)}
+<button>Save permissions</button>
 </form>
 </section>
 ${recent.length > 0 && html`<section>
 <h2>Recent commands</h2>
 <ul class="rows">${recent.map((r) => html`<li><div>${findCommand(r.tool)?.title}<br><span class="quiet small">${r.agentName}, ${ago(r.createdAt)}${APPROVAL_WORDS[r.approval]}${r.detail && `: ${r.detail}`}</span></div><span>${STATE_WORDS[r.state]}</span></li>`)}</ul>
 </section>`}
+</div>
 <section>
 <h2>Your account</h2>
 <div class="actions">
@@ -237,8 +272,15 @@ ${recent.length > 0 && html`<section>
 <label class="check"><input type="checkbox" name="sure" value="yes" required> I want to delete everything</label>
 <button class="danger">Delete my data</button></form>
 </details>
-</section>`);
+</section>
+</div>`, { lede: "Connect your agents, and choose what they may do with your vehicle.", wide: true });
 }
+
+/** One command with a choice of its modes, as radio buttons that look like a switch. */
+const permission = (c: CommandTool, now: Mode): Html => html`<div class="choice">
+<div><span id="${c.name}">${c.title}</span>${c.sensitive && html` <span class="pill warn">Sensitive</span>`}${WARNINGS[c.name] && html`<br><span class="quiet small" id="${c.name}-note">${WARNINGS[c.name]}</span>`}</div>
+<div class="modes" role="radiogroup" aria-labelledby="${c.name}"${WARNINGS[c.name] && html` aria-describedby="${c.name}-note"`}>${MODES.map((m) => html`<label><input type="radio" name="${c.name}" value="${m}"${m === now && html` checked`}>${MODE_WORDS[m]}</label>`)}</div>
+</div>`;
 
 const MODE_WORDS: Record<Mode, string> = { allow: "Allow", ask: "Ask me", off: "Off" };
 
@@ -250,7 +292,7 @@ const APPROVAL_WORDS: Record<CommandRequest["approval"], string> = { "": "", pop
 
 function fordSummary(a: Account, v: Visitor): Html {
   if (a.ford === "none") return html`<p>Not connected.</p><a class="button" href="/ford">Sign in with Ford</a>`;
-  return html`<p>${a.ford === "connected" ? html`<span class="good">Connected</span>` : html`<span class="bad">Ford ended the session</span>`} (${findRegion(a.fordRegion)?.label ?? a.fordRegion})</p>
+  return html`<p>${a.ford === "connected" ? html`<span class="pill good">Connected</span>` : html`<span class="pill bad">Ford ended the session</span>`} ${findRegion(a.fordRegion)?.label ?? a.fordRegion}</p>
 <div class="actions"><a class="button plain" href="/ford">Sign in with Ford again</a>
 <form method="post" action="/ford/disconnect">${hidden("csrf", v.csrf)}<button class="danger">Disconnect Ford</button></form></div>`;
 }
@@ -271,7 +313,7 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
       return redirect("/", setCookie(SESSION_COOKIE, "", 0));
     case "/commands":
       await user.setCommands(secret, Object.fromEntries(COMMANDS.map((c) => [c.name, field(form, c.name)])));
-      return redirect("/");
+      return redirect("/?saved");
     case "/agents/remove":
       // Listing the grants of an agent that never was would use up the free plan's KV lists.
       if (await user.removeAgent(secret, field(form, "id"))) await revokeGrants(env, v.userId, field(form, "id"));
@@ -280,9 +322,9 @@ async function post(request: Request, url: URL, env: Env, form: Form): Promise<R
       await user.fordDisconnect(secret);
       return redirect("/");
     case "/delete":
-      if (field(form, "sure") !== "yes") return homePage(env, v, "Tick the box to delete your data.");
+      if (field(form, "sure") !== "yes") return homePage(env, v, error("Tick the box to delete your data."));
       await deleteUser(env, v.userId, user);
-      return page("Deleted", html`<h1>Your data is deleted</h1><p>Every agent is disconnected and the saved Ford sign-in is gone.</p>`, { headers: setCookie(SESSION_COOKIE, "", 0) });
+      return page("Your data is deleted", html`<p>Every agent is disconnected and the saved Ford sign-in is gone.</p>`, { headers: setCookie(SESSION_COOKIE, "", 0) });
   }
   return messagePage("Page not found", "There is nothing at this address.", 404);
 }
@@ -328,7 +370,6 @@ async function consentPage(request: Request, url: URL, env: Env, v: Visitor): Pr
     const consent = await env.OAUTH_PROVIDER.beginConsent(auth);
     const name = clientName(about.clientName);
     return page(`Connect ${name}`, html`
-<h1>Let ${name} use your Ford?</h1>
 <p>${about.clientDomain ? html`Published by <strong>${about.clientDomain}</strong>.` : "This app chose its own name, so it isn't verified."} Access goes to <strong>${about.redirectHost}</strong>.</p>
 ${about.redirectIsLoopback && html`<section class="notice"><p>That is an app on your own computer. Continue only if you just started connecting it.</p></section>`}
 <section>
@@ -342,7 +383,7 @@ ${commandLines(commands)}
 <form method="post" action="/authorize">
 ${hidden("csrf", v.csrf)}${hidden("handle", consent.handle)}
 <div class="actions wide"><button name="answer" value="deny" class="plain">Don't connect</button><button name="answer" value="approve">Connect</button></div>
-</form>`, { headers: consent.headers, formTarget: target });
+</form>`, { heading: `Let ${name} use your Ford?`, headers: consent.headers, formTarget: target });
   } catch (e) {
     return consentProblem(e);
   }

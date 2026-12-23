@@ -1,0 +1,76 @@
+# How it works
+
+What the server does to keep vehicles and accounts safe, and what it can't do.
+
+## Who decides about a command
+
+A command passes two gates:
+
+1. **The agent's app.** Its own permission setting for each tool decides whether it asks you. The server only gives hints: `destructiveHint` for `unlock_vehicle` and `remote_start`, and `readOnlyHint` for the tools that only read. If the app doesn't ask, such as in an auto mode, nothing else does by default.
+2. **Your choice on the server.** **Allow** adds nothing, **Ask me** adds a question, and **Off** refuses the command. It applies to every agent you connect.
+
+Turning a command off or disconnecting an agent or Ford takes effect at once. It also stops a command that was started but not yet sent, and declines the ones that still wait for an answer. A command that has reached Ford can't be called back.
+
+Each command is sent to the vehicle once. If no answer comes back, the result is reported as unknown, and the command may still be carried out.
+
+## Ask me
+
+**In the app.** If the agent's app supports MCP 2026-07-28 with form elicitation, the app itself shows the question, with a button to accept and one to decline. The command is sent only if the app says that you accepted, within 5 minutes, for the same agent, command and vehicle, and once. The model can't accept for you, because none of the tool's arguments approves anything.
+
+[Claude's docs](https://claude.com/docs/connectors/building/elicitation) list where Claude shows such questions.
+
+**In the chat.** Any other app can't show the question, so the agent has to ask you. Its first call sends nothing and returns the question with a one-time code. The agent calls again with the code after you say yes. **The server can't see the chat.** The code proves that there was a first call, not that you were asked.
+
+Once an app has been able to show the question, a yes in the chat no longer counts for that connection. Connecting the agent again starts over.
+
+**Test your app.** The question has no fields, and some apps handle that badly. OpenCode has [a reported bug](https://github.com/anomalyco/opencode/issues/63463) where it accepts such a question without showing it, and the server can't tell that from a real yes. Before you rely on "Ask me", set `lock_vehicle` to it, ask your agent to lock the doors, and check that the question appears.
+
+For a command that no agent should ever use, choose **Off**.
+
+## Who is who
+
+An account belongs to a user ID in Ford's directory. The server gets it from Ford's sign-in service, in the answer to the login code, and never from anything typed or pasted. The pasted link only carries the code. It works once, and only in the browser that started the sign-in, which holds the PKCE verifier and `state` in an encrypted cookie.
+
+If Ford's answer has no such ID, was meant for another app, or has expired, nobody is signed in and nothing is stored.
+
+People who share a FordPass account share the account here. Anyone who can sign in to your FordPass account, and any agent that controls your signed-in browser, can do whatever you can.
+
+## What is stored
+
+| Data | How |
+|---|---|
+| Ford's tokens | Encrypted with AES-256-GCM, with a separate key for each user. Whoever runs the server has `TOKEN_KEY` and could decrypt them |
+| Vehicle names and VINs, connected agents, the last 50 commands | In the user's own Durable Object, not encrypted by this server |
+| Vehicle status, including location | Not stored |
+| Your Ford password | Never reaches the server |
+
+An agent's token leads to one user's object only. Ford's tokens go only to Ford and its vehicle service, Autonomic. **Delete my data** on the settings page erases the account. Text that comes from Ford is reduced to known words, numbers and short labels marked as untrusted before an agent sees it.
+
+## Limits
+
+They protect Ford accounts from being locked, the vehicle's 12 V battery, and the free plan's quotas. The numbers are in `src/limits.ts` and `src/user.ts`.
+
+| What | Limit |
+|---|---|
+| Reading vehicle data | 30 an hour per user |
+| Commands | 20 an hour per user, 5 waiting for an answer at a time |
+| `refresh_vehicle` | 24 a day per vehicle |
+| Ford sign-ins | 20 an hour and 50 a day per network, 300 a day in total, 10 an hour per Ford account |
+| New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
+| Pages that ask whether to connect an agent | 20 an hour and 40 a day per user, 200 a day in total |
+| Token requests | 300 in 10 minutes and 600 a day per network, 20 a day per agent, 80 a day per user |
+| Token requests that aren't from a connected agent | 2,000 a day in total |
+| Size of a request | 64 KB, or 16 KB for registrations and token requests |
+
+A network is one IPv4 address, or one IPv6 /64. Past a limit, the server answers with status 429 and says when to try again.
+
+Some limits are shared, and that has a price:
+
+- Someone with many addresses could use up a day's sign-ins or registrations, and a few accounts together could use up a day's connection pages. Nobody new could sign in or connect that day. Agents already connected keep working.
+- Many accounts together could still use up the free plan's KV writes. Then connected agents can't renew their access either, and stop within 4 hours.
+- Web-based agents may share their provider's addresses, so many of their users together can reach a limit for one network.
+- Deleting an account also resets the limits that are counted in it.
+
+## Protocol
+
+The server speaks MCP versions 2025-03-26 to 2025-11-25 and 2026-07-28. Only the last one lets it have the app ask the user something.

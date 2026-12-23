@@ -20,7 +20,7 @@ let limiterState: ReturnType<typeof fakeState>;
 let ip: string;
 
 /** A command that is on, on the settings page. */
-const ON = /value="(ask|allow)" selected/;
+const ON = /value="(ask|allow)" checked/;
 
 /** Where the account of a name is kept. */
 const idOf = (name: string): string => createHash("sha256").update(name).digest("hex");
@@ -185,8 +185,8 @@ it("Ford is the only way in, and a new account has every command allowed", async
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();
   const home = (await browser.get("/")).text;
-  expect(home.match(/value="allow" selected/g)).toHaveLength(9);
-  expect(home).not.toMatch(/value="(ask|off)" selected/);
+  expect(home.match(/value="allow" checked/g)).toHaveLength(9);
+  expect(home).not.toMatch(/value="(ask|off)" checked/);
   for (const path of ["/admin", "/admin/login", "/login", "/join"]) expect((await new Browser(ORIGIN).get(path)).status).toBe(404);
   for (const path of ["/login", "/join", "/new-key"]) expect((await browser.post(path, { key: "x" })).status).toBe(403);
   const page = await new Browser(ORIGIN).get("/");
@@ -249,10 +249,10 @@ it("the same Ford account always reaches the same account here, and another one 
   const first = await join("alice");
   await first.submit(await first.get("/"), "/commands", [["lock_vehicle", "ask"]]);
   const second = await join("alice");
-  expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="ask" selected/);
+  expect((await second.get("/")).text).toMatch(/name="lock_vehicle" value="ask" checked/);
   expect(users.size).toBe(1);
   const other = await join("bob");
-  expect((await other.get("/")).text).toMatch(/name="lock_vehicle">.*?value="allow" selected/);
+  expect((await other.get("/")).text).toMatch(/name="lock_vehicle" value="allow" checked/);
   expect([...users.keys()].sort()).toEqual(["alice", "bob"].map((p) => idOf(`ford/${fordUserId(p)}`)).sort());
 
   // Someone else signing in to Ford in a browser takes it over, and the session before it ends.
@@ -260,7 +260,7 @@ it("the same Ford account always reaches the same account here, and another one 
   await signIn(second, "bob");
   expect(second.cookies.get("__Host-fp_session")).toContain(idOf(`ford/${fordUserId("bob")}`));
   expect(await users.get(aliceId)!.hasSession(secret)).toBe(false);
-  expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="allow" selected/);
+  expect((await second.get("/")).text).toMatch(/name="lock_vehicle" value="allow" checked/);
 });
 
 it("nothing that is typed, pasted or put into a cookie says who someone is", async () => {

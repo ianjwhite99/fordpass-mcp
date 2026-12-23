@@ -1,0 +1,75 @@
+# Deploy your own server
+
+Cloudflare can build and deploy this from GitHub, so you don't need anything on your own computer. The free plan is enough for a small group of people.
+
+You need:
+
+- a Cloudflare account, and a domain in it
+- a copy (fork) of this repository on GitHub
+
+**Anyone with a FordPass account can sign in to your server once they know its address.** There is no list of allowed people. You then hold access to their vehicles as well as yours, so share the address with care.
+
+## 1. Set your address
+
+1. In the Cloudflare dashboard, create a Workers KV namespace and copy its ID.
+2. In your copy of `wrangler.jsonc`, replace these. The values in the repository belong to another server and don't work in your account.
+
+   | Setting | Value |
+   |---|---|
+   | `routes`, `pattern` | Your hostname, such as `fordpass.example.com` |
+   | `PUBLIC_ORIGIN` | The same with `https://` in front and no slash at the end |
+   | `kv_namespaces`, `id` | The ID of your KV namespace |
+
+3. Make sure that the hostname has no DNS record yet. The deploy creates the record and the certificate.
+
+## 2. Connect the repository
+
+1. In the Cloudflare dashboard, open **Workers & Pages** and select **Create application**, then **GitHub**.
+2. If GitHub asks, install the **Cloudflare Workers & Pages** app for your copy of the repository only.
+3. Select the repository and enter:
+
+   | Setting | Value |
+   |---|---|
+   | Project name | The same as `name` in `wrangler.jsonc` |
+   | Production branch | `main` |
+   | Build command | Leave empty |
+   | Deploy command | `npx wrangler deploy` |
+
+4. Turn off builds for other branches.
+5. Select **Save and Deploy**.
+
+From then on, every change to `main` is deployed. Until the next step is done, the site answers "This server is not set up yet."
+
+To deploy from your own computer instead, run `npm ci` and `npm run deploy`.
+
+## 3. Add the secret
+
+The server needs one secret, `TOKEN_KEY`, which encrypts Ford's tokens. Make one of 64 random letters and digits in a password manager, and keep it there. Cloudflare never shows it again, and if it is lost or changed, everyone has to sign in with Ford again. Never commit it or paste it into a chat.
+
+1. Open the Worker, then **Settings > Variables and Secrets > Add**. Don't use the build variables: the running Worker can't see those.
+2. Choose the type **Secret**, enter `TOKEN_KEY` as the name, and paste the value.
+3. Select **Deploy**.
+
+## 4. Check it
+
+1. Open your address. A certificate error in the first few minutes usually means that the certificate is still being issued.
+2. Add `https://<your address>/mcp` to your agent and sign in.
+3. Ask your agent for the vehicle's status before you use any command.
+
+If signing in or reading the status fails, stop. Trying again and again could get the Ford account locked.
+
+## If something goes wrong
+
+- **The build fails:** read its log in the Worker's **Deployments** tab.
+- **"This server is not set up yet." doesn't go away:** `TOKEN_KEY` is missing or shorter than 32 characters, or `PUBLIC_ORIGIN` isn't a plain `https://` address. The Worker's logs say which.
+- **"Wrong address.":** `PUBLIC_ORIGIN` isn't the address you opened.
+- **A release is bad:** roll back under **Deployments**. This doesn't undo changes to stored data.
+- **You have to stop it now:** remove the hostname under **Settings > Domains & Routes**, and disconnect the repository under **Settings > Build** so that the next change doesn't add it back.
+
+## The free plan
+
+- KV allows 1,000 writes a day. Connecting an agent takes a few, and an agent in use all day takes about 12. Expect trouble at about 80 such agents, or sooner if several people renew access as often as [the limits](how-it-works.md#limits) allow.
+- The plan allows a limited number of requests a day, and the server can't refuse a flood before it is counted. Add a rate limiting rule in Cloudflare, or use the paid plan, if that matters to you.
+- The limit of 10 ms of CPU time a request hasn't been measured on Cloudflare.
+
+Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/builds/), [secrets](https://developers.cloudflare.com/workers/configuration/secrets/), [custom domains](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/), [KV](https://developers.cloudflare.com/kv/).

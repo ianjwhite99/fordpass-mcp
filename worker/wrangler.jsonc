@@ -1,0 +1,26 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fordpass-mcp",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Needed to look up agents that identify themselves with a URL.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  // No account id: Cloudflare's build deploys to the account that owns it.
+  "routes": [{ "pattern": "fordpass.dorne.dev", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "vars": { "PUBLIC_ORIGIN": "https://fordpass.dorne.dev" },
+  // TOKEN_KEY is added in the dashboard after the first deploy. Listing it as required here would make
+  // that deploy fail. Until it exists, the Worker answers every request with 503.
+  "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "8961e6c23f8747aea25eac2fbb1c2151" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER", "class_name": "User" },
+      { "name": "LIMITER", "class_name": "Limiter" }
+    ]
+  },
+  // The free plan has only SQLite Durable Objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User", "Limiter"] }],
+  // Errors only. Invocation logs would record addresses and headers.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

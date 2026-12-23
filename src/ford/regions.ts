@@ -1,4 +1,4 @@
-/** FordPass regions. The table is from ha-fordpass `const.py` (Apache-2.0, see ../../../NOTICE). */
+/** FordPass regions. The table is from ha-fordpass `const.py` (Apache-2.0, see ../../NOTICE). */
 
 const OAUTH_ID = "4566605f-43a7-400a-946e-89cc9fdb0bd7";
 export const CLIENT_ID = "09852200-05fd-41f6-8c21-d36d3497dc64";

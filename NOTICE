@@ -9,7 +9,7 @@ states) are derived from ha-fordpass:
   Copyright 2025 Matthias Marquardt
   Licensed under the Apache License, Version 2.0 (see LICENSE)
 
-They were rewritten in Blood and changed. ha-fordpass does not endorse this project.
+They were rewritten in TypeScript and changed. ha-fordpass does not endorse this project.
 
 This project is not affiliated with, endorsed by or supported by Ford Motor Company or Autonomic.
 Ford, FordPass and Lincoln are trademarks of Ford Motor Company.

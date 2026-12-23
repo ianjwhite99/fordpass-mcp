@@ -1,4 +1,4 @@
-/** A stand-in for Ford's servers on this computer. Paths are /{real host}/{real path}, as in ../../tests/mock_ford.py. */
+/** A stand-in for Ford's servers on this computer. Paths are /{real host}/{real path}. */
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";

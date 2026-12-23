@@ -1,5 +1,5 @@
 /**
- * Sign-in and tokens. The protocol is from ha-fordpass (Apache-2.0, see ../../../NOTICE).
+ * Sign-in and tokens. The protocol is from ha-fordpass (Apache-2.0, see ../../NOTICE).
  *
  * Errors carry only fixed text, HTTP status numbers and Ford's numeric error code. Ford's own
  * messages are never passed on, because they can quote a token or a code.

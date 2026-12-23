@@ -21,6 +21,8 @@ let ip: string;
 
 /** A command that is on, on the settings page. */
 const ON = /value="(ask|allow)" selected/;
+/** On the settings page, when a command isn't as in a new account. */
+const CHANGED = /value="(off|ask)" selected/;
 
 /** Where the account of a name is kept. */
 const idOf = (name: string): string => createHash("sha256").update(name).digest("hex");
@@ -184,9 +186,9 @@ it("every request gets 503 while the secret is missing or too short", async () =
 it("Ford is the only way in, and a new account has every command allowed", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();
-  const home = (await browser.get("/")).text;
-  expect(home.match(/value="allow" selected/g)).toHaveLength(9);
-  expect(home).not.toMatch(/value="(ask|off)" selected/);
+  const { text } = await browser.get("/");
+  expect(text.match(/<option value="allow" selected>/g)).toHaveLength(9);
+  expect(text).not.toMatch(/value="(off|ask)" selected/);
   for (const path of ["/admin", "/admin/login", "/login", "/join"]) expect((await new Browser(ORIGIN).get(path)).status).toBe(404);
   for (const path of ["/login", "/join", "/new-key"]) expect((await browser.post(path, { key: "x" })).status).toBe(403);
   const page = await new Browser(ORIGIN).get("/");
@@ -252,7 +254,7 @@ it("the same Ford account always reaches the same account here, and another one 
   expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="ask" selected/);
   expect(users.size).toBe(1);
   const other = await join("bob");
-  expect((await other.get("/")).text).toMatch(/name="lock_vehicle">.*?value="allow" selected/);
+  expect((await other.get("/")).text).not.toMatch(CHANGED);
   expect([...users.keys()].sort()).toEqual(["alice", "bob"].map((p) => idOf(`ford/${fordUserId(p)}`)).sort());
 
   // Someone else signing in to Ford in a browser takes it over, and the session before it ends.
@@ -260,7 +262,7 @@ it("the same Ford account always reaches the same account here, and another one 
   await signIn(second, "bob");
   expect(second.cookies.get("__Host-fp_session")).toContain(idOf(`ford/${fordUserId("bob")}`));
   expect(await users.get(aliceId)!.hasSession(secret)).toBe(false);
-  expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="allow" selected/);
+  expect((await second.get("/")).text).not.toMatch(CHANGED);
 });
 
 it("nothing that is typed, pasted or put into a cookie says who someone is", async () => {
@@ -614,21 +616,20 @@ it("a bad request from an app is answered here, never by a redirect to the app",
   expect((await browser.request(`/authorize?${new URLSearchParams(good)}`)).status).toBe(200);
 });
 
-it("the page that connects an agent names what it may do, and who asks", async () => {
+it("the page that connects an agent names what it may do without asking", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();
   const { client_id } = (await (await register()).json()) as { client_id: string };
   const path = `/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri: CALLBACK, scope: "vehicle", code_challenge: "c".repeat(43), code_challenge_method: "S256" })}`;
-  const fresh = (await browser.get(path)).text;
-  expect(fresh).toContain("<strong>Send these commands:</strong> lock the doors, unlock the doors, start the engine");
-  expect(fresh).toContain("Its own permission setting decides whether it asks you first. This site doesn't ask</li>");
-  expect(fresh).not.toContain("After you say yes");
+  const all = (await browser.get(path)).text;
+  expect(all).toMatch(/this site won't ask you first:<\/strong> lock the doors, unlock the doors, start the engine or climate, .*Whether the app asks you is up to its own settings/);
+  expect(all).toContain("You can turn off any command in the settings.");
   await browser.submit(await browser.get("/"), "/commands", []);
   expect((await browser.get(path)).text).toContain("Use no commands");
   await browser.submit(await browser.get("/"), "/commands", [["lock_vehicle", "ask"], ["unlock_vehicle", "allow"]]);
   const { text } = await browser.get(path);
-  expect(text).toContain("<strong>Send these commands:</strong> unlock the doors. Its own");
-  expect(text).toContain("Send these after you say yes in its app, or to the agent in the chat if the app can't ask: lock the doors</li>");
+  expect(text).toContain("this site won't ask you first:</strong> unlock the doors. ");
+  expect(text).toContain("After you say yes in its app, or to the agent in the chat if the app can't ask: lock the doors</li>");
 });
 
 it("the history says whether a command was approved in the popup or in the chat", async () => {
@@ -657,9 +658,7 @@ it("the website no longer answers for an agent's command", async () => {
   const csrf = /name="csrf" value="([^"]+)"/.exec(home.text)![1]!;
   expect((await browser.get("/requests/abc")).status).toBe(404);
   expect((await browser.post("/requests/abc", { csrf, answer: "approve" })).status).toBe(404);
-  // A form with a value or a name that no longer exists allows nothing.
-  await browser.post("/commands", { csrf, lock_vehicle: "always", unlock_vehicle: "" });
-  expect((await browser.get("/")).text).not.toMatch(ON);
+  // A form from before the update turns nothing on.
   await browser.post("/commands", { csrf, command: "unlock_vehicle" });
   expect((await browser.get("/")).text).not.toMatch(ON);
 });

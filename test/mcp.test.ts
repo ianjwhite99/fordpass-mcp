@@ -76,17 +76,17 @@ it("only an app that can't show a question gets the code, and is told that the a
 it("a question goes to the app, and only the app's answer comes back", async () => {
   const { status, body } = await lock();
   expect([status, body.result.resultType, body.result.requestState]).toEqual([200, "input_required", "id-1"]);
-  expect(body.result.inputRequests.approval).toMatchObject({
+  expect(body.result.inputRequests.approval).toEqual({
     method: "elicitation/create",
-    params: { mode: "form", message: "Lock the doors?", requestedSchema: { type: "object", properties: { answer: { type: "string", enum: ["Yes", "No"] } }, required: ["answer"] } },
+    params: { mode: "form", message: "Lock the doors?", requestedSchema: { type: "object", properties: {} } },
   });
   const cases: [unknown, Answer][] = [
-    [{ action: "accept", content: { answer: "Yes" } }, "yes"],
+    [{ action: "accept", content: {} }, "yes"],
+    [{ action: "accept" }, "yes"],
     [{ action: "accept", content: { answer: "No" } }, "no"],
-    [{ action: "accept", content: { answer: true } }, "no"],
-    [{ action: "accept", content: {} }, "no"],
-    [{ action: "accept" }, "no"],
-    [{ action: "decline", content: { answer: "Yes" } }, "no"],
+    [{ action: "accept", content: "No" }, "no"],
+    [{ action: "decline" }, "no"],
+    [{ action: "decline", content: {} }, "no"],
     [{ action: "something" }, "no"],
     [{ action: "cancel" }, "none"],
     [undefined, null],
@@ -99,7 +99,7 @@ it("a question goes to the app, and only the app's answer comes back", async () 
 });
 
 it("an answer without its question, or in the tool's arguments, is no answer", async () => {
-  const yes = { approval: { action: "accept", content: { answer: "Yes" } } };
+  const yes = { approval: { action: "accept", content: {} } };
   expect((await lock({ inputResponses: yes })).body.result.resultType).toBe("input_required");
   expect(calls).toEqual([["call", "lock_vehicle", {}, true]]);
   for (const args of [{ inputResponses: "Yes" }, { requestState: "id-1" }, { approved: "yes" }]) {
@@ -116,7 +116,7 @@ it("only an app that can show a form is asked to", async () => {
   }
   // Nor can it send an answer.
   calls = [];
-  await lock({ requestState: "id-1", inputResponses: { approval: { action: "accept", content: { answer: "Yes" } } } }, { capabilities: {} });
+  await lock({ requestState: "id-1", inputResponses: { approval: { action: "accept", content: {} } } }, { capabilities: {} });
   expect(calls).toEqual([["call", "lock_vehicle", {}, false]]);
 });
 
@@ -124,7 +124,7 @@ it("an older version never asks, whatever the call says about itself", async () 
   const response = await handleMcp(new Request("https://fordpass.example/mcp", {
     method: "POST", headers: { "MCP-Protocol-Version": "2025-11-25" },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-      name: "lock_vehicle", requestState: "id-1", inputResponses: { approval: { action: "accept", content: { answer: "Yes" } } }, _meta: { [`${P}clientCapabilities`]: { elicitation: {} } },
+      name: "lock_vehicle", requestState: "id-1", inputResponses: { approval: { action: "accept", content: {} } }, _meta: { [`${P}clientCapabilities`]: { elicitation: {} } },
     } }),
   }), agent);
   expect(await response!.json()).toEqual({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "can't ask" }], isError: true } });

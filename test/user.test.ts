@@ -113,7 +113,7 @@ it("an answer counts only for the same command, vehicle and agent", async () => 
 it("the question says what will happen to which vehicle", async () => {
   await user.setCommands(session, { unlock_vehicle: "ask" });
   expect(await user.agentCall(agent, "unlock_vehicle", {}, true)).toMatchObject({
-    question: `Unlock the doors? Vehicle: Truck, VIN ${VIN}. Anyone near the vehicle can then get in. Say no if you didn't ask for this.`,
+    question: `Unlock the doors? Vehicle: Truck, VIN ${VIN}. Anyone near the vehicle can then get in. Decline if you didn't ask for this.`,
   });
 });
 
@@ -132,6 +132,7 @@ it("without elicitation, the first call sends nothing and has the agent ask, and
   expect(first.isError).toBe(false);
   expect(first.text).toMatch(/^Nothing was sent\..*you have to ask them in the chat/);
   expect(first.text).toContain(`"Unlock the doors? Vehicle: Truck, VIN ${VIN}. Anyone near the vehicle can then get in.`);
+  expect(first.text).toContain("Say no if you didn't ask for this.");
   expect(first.text).toMatch(new RegExp(`Only if they clearly say yes, call unlock_vehicle again with vin "${VIN}" and confirmation_code "[\\w-]{22}"`));
   const code = /confirmation_code "([\w-]+)"/.exec(first.text)![1]!;
   expect(await status(code)).toMatch(/waiting for the user/);

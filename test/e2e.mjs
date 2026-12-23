@@ -19,7 +19,7 @@ const { origin } = worker;
 const agentTexts = []; // everything any agent was told
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const YES = { action: "accept", content: { answer: "Yes" } };
+const YES = { action: "accept", content: {} };
 
 /** An MCP client with its own OAuth registration, like a real agent whose app can show questions. */
 class Agent {
@@ -209,6 +209,7 @@ step("a command is sent once, after its user says yes in the agent's app", async
   const done = await a1.command("unlock_vehicle", async (params) => {
     assert.match(params.message, /Unlock the doors\?.*Work truck.*Anyone near the vehicle/);
     assert.ok(params.message.includes(VIN));
+    assert.deepEqual(params.requestedSchema, { type: "object", properties: {} });
     await sleep(300);
     assert.equal(ford.commands.length, 0);
     return YES;

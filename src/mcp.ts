@@ -80,13 +80,15 @@ function readArgs(tool: Tool, given: unknown): Record<string, string> | Reply {
 const isReply = (v: Record<string, string> | Reply): v is Reply => typeof (v as Reply).isError === "boolean";
 
 const FORM = "approval";
-const YES = "Yes";
 
-/** The answer in a repeated call. Only a clear yes counts as one. */
+/**
+ * The answer in a repeated call. The button is the answer: only "accept" is a yes. The question has no fields,
+ * so an "accept" with something filled in belongs to another question, such as an older one where that could be a no.
+ */
 function readAnswer(responses: unknown): Answer {
   const response = isObject(responses) ? responses[FORM] : undefined;
   if (!isObject(response)) return null;
-  if (response["action"] === "accept") return isObject(response["content"]) && response["content"]["answer"] === YES ? "yes" : "no";
+  if (response["action"] === "accept") return Object.keys(response["content"] ?? {}).length === 0 ? "yes" : "no";
   return response["action"] === "cancel" ? "none" : "no";
 }
 
@@ -98,7 +100,8 @@ const questionJson = (q: Question): object => ({
       params: {
         mode: "form",
         message: q.question,
-        requestedSchema: { type: "object", properties: { answer: { type: "string", title: "Send this command?", enum: [YES, "No"] } }, required: ["answer"] },
+        // No fields, so that the app shows only the question and its two buttons.
+        requestedSchema: { type: "object", properties: {} },
       },
     },
   },

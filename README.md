@@ -97,7 +97,7 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 3. Approve the agent on the page that follows.
 4. Commands are off. On the settings page, `https://fordpass.dorne.dev`, choose for each one:
    - **Off:** agents can't use it.
-   - **Ask me:** your agent's app shows you a yes-or-no question each time, and the command is sent only if you say yes. If the app can't show one, the agent is told to ask you in the chat, and the server relies on it to really do so.
+   - **Ask me:** your agent's app shows you a question with two buttons each time, and the command is sent only if you accept. In Claude's phone app they were **Submit** and **Decline** when last seen. If the app can't show one, the agent is told to ask you in the chat, and the server relies on it to really do so.
    - **Allow without asking:** the agent decides. Your app may still ask you before it uses a tool, which this server neither sees nor controls.
 
    The choices apply to every agent you connect. Commands you ticked before there were these choices are set to **Ask me**.
@@ -108,7 +108,9 @@ A browser stays signed in for 30 days, so another agent in the same browser only
 
 ### Apps that can ask you
 
-For "Ask me", the app itself shows the question if it supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. This has been tested with the official MCP client, but not with Claude itself yet.
+For "Ask me", the app itself shows the question if it supports MCP 2026-07-28 with form elicitation. [Claude's docs](https://claude.com/docs/connectors/building/elicitation) say that Claude does in chat on the web, desktop and mobile, and in Claude Code. They say it doesn't in Cowork or in runs that nobody watches. The question has no fields to fill in, only the app's two buttons. MCP's schema allows that, but neither MCP's nor Claude's docs say how an app shows it. It has been tested with the official MCP client. Claude's phone app has shown an earlier version of the question, which had a field, but this one hasn't been tried in Claude yet.
+
+**Some apps handle a question without fields badly.** OpenCode has [a reported bug](https://github.com/anomalyco/opencode/issues/63463) where it accepts one by itself and never shows it, so "Ask me" would not protect you there. The server can't tell that from a real yes. Before you rely on "Ask me" in an app, set `lock_vehicle` to it, ask for the doors to be locked, and check that the question appears.
 
 In any other app, the agent has to ask you in the chat. Its first call sends nothing. The server answers with the question, which names the command and the vehicle, and a confirmation code, and tells the agent to call again with the code only after you say yes. **The server can't see the chat, so it relies on the agent to really ask you.** An agent that ignores this, or runs with nobody there, could confirm the command itself. If that is too much trust for a command, turn it off, or use an app that shows the question.
 
@@ -136,9 +138,9 @@ Everything from `lock_vehicle` down is a command.
 
 ## How it stays safe
 
-- **Approval in the app.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again with a clear yes within 5 minutes, from the same agent and for the same command and vehicle. A yes works once. The model can't give it, because it only fills in the tool's arguments, and none of them approves anything.
+- **Approval in the app.** For a command set to "Ask me", the server answers the call with a question, which the agent's app shows. The command is sent only when the app calls again and says that you accepted, within 5 minutes, from the same agent and for the same command and vehicle. It works once. The model can't accept for you, because it only fills in the tool's arguments, and none of them approves anything.
 - **Approval in the chat.** In an app that can't show the question, the agent asks instead. The first call never sends. It returns a random code that works once, within 5 minutes, for the same user, agent connection, command and vehicle. The code proves that there was a first call, not that you were asked: the model has the code, so here the server relies on the agent. Apps that can show the question don't get a code and can't use one.
-- **The app's limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest app could make up a yes. Connect only apps you trust, and leave commands off that you don't need.
+- **The app's limit.** The answer comes through the agent's app, so the server has to trust that the app really asked you. A dishonest or faulty app could accept without asking. Connect only apps you trust, and leave commands off that you don't need.
 - **Browsers.** An agent that controls your signed-in browser can do whatever you can. So can anyone who can sign in to your FordPass account, and people who share one share the account here.
 - **Ford's tokens** are encrypted with AES-256-GCM, with a separate key for each user, and are sent only to Ford and its vehicle service, Autonomic. Whoever runs the server has `TOKEN_KEY` and could decrypt them.
 - **Each user** has a separate Durable Object. An agent's token leads to one user's object only.

@@ -16,7 +16,8 @@ const agentHandler = {
     const user = userStub(env, userId);
     const response = user && (await handleMcp(request, {
       tools: () => user.agentTools(agentId),
-      call: (name, args) => user.agentCall(agentId, name, args),
+      call: (name, args, canAsk) => user.agentCall(agentId, name, args, canAsk),
+      answer: (name, args, id, answer) => user.agentAnswer(agentId, name, args, id, answer),
     }));
     if (response) return response;
     // The user disconnected this agent, or the account is gone, so its token is worth nothing even if it has not

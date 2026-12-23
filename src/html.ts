@@ -22,8 +22,6 @@ export function html(strings: TemplateStringsArray, ...parts: Part[]): Html {
 
 export interface PageOptions {
   status?: number;
-  /** Reload after this many seconds. */
-  refreshS?: number;
   headers?: Headers;
   /** Another origin that a form on this page may end up at. */
   formTarget?: string;
@@ -40,7 +38,6 @@ export function page(title: string, body: Html, options: PageOptions = {}): Resp
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-${options.refreshS !== undefined && html`<meta http-equiv="refresh" content="${options.refreshS}">`}
 <title>${title} · FordPass MCP</title>
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -128,12 +125,6 @@ ul.rows > li > div { min-width: 0; overflow-wrap: anywhere; }
 .inline label { flex: 1 0 100%; margin: 0; }
 .inline select { flex: 1 1 12rem; width: auto; margin: 0; }
 .secret { display: block; user-select: all; font: .95rem/1.5 ui-monospace, monospace; overflow-wrap: anywhere; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; padding: .75rem .9rem; margin-bottom: 1rem; }
-.plate {
-  border: 2px solid var(--quiet); border-radius: 8px; padding: .9rem 1rem; margin-block: 1.25rem; text-align: center;
-  background: repeating-linear-gradient(90deg, transparent 0 2px, color-mix(in srgb, var(--quiet) 7%, transparent) 2px 3px);
-}
-.plate strong { display: block; font-size: 1.1rem; }
-.plate span { font: 600 clamp(.95rem, 4.6vw, 1.25rem)/1.6 ui-monospace, monospace; letter-spacing: .12em; }
 ol { padding-left: 1.3rem; } ol li { margin-bottom: .6rem; } ol li::marker { font-weight: 650; color: var(--quiet); }
 ol.steps { list-style: none; padding: 0; margin: 0 0 1rem; counter-reset: step; }
 ol.steps > li { counter-increment: step; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; margin-block: 1rem; }
@@ -153,5 +144,8 @@ summary.bad { color: var(--bad); }
 details form { margin-top: .5rem; }
 section > :last-child, section form > :last-child, section ul.rows:last-child { margin-bottom: 0; }
 .check + button { margin-top: .75rem; }
-.after { margin-top: 1.25rem; }
+.choice { display: flex; flex-wrap: wrap; gap: .35rem 1rem; align-items: center; padding-block: .6rem; border-top: 1px solid var(--line); }
+.choice label { flex: 1 1 14rem; margin: 0; font-weight: 400; }
+.choice select { flex: 0 1 13rem; margin: 0; }
+.choice + button { margin-top: .75rem; }
 `;

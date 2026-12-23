@@ -1,13 +1,13 @@
 /**
  * The whole flow against `wrangler dev` and a mock Ford: adding the MCP with the official client, signing in with
- * Ford as the only login, tools, approvals, revocation and deletion. Nothing here contacts Ford or Cloudflare.
+ * Ford as the only login, tools, commands that ask first, revocation and deletion. Nothing here contacts Ford or Cloudflare.
  */
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { UnauthorizedError } from "@modelcontextprotocol/sdk/client/auth.js";
+import { Client, StreamableHTTPClientTransport, UnauthorizedError } from "@modelcontextprotocol/client";
+import { Client as OldClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport as OldTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { Browser, unescape } from "./browser.mjs";
 import { startWorker } from "./dev-server.mjs";
 import { MockFord, PEOPLE, VIN } from "./mock-ford.mjs";
@@ -19,8 +19,13 @@ const { origin } = worker;
 const agentTexts = []; // everything any agent was told
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-/** An MCP client with its own OAuth registration, like a real agent. */
+const YES = { action: "accept", content: { answer: "Yes" } };
+
+/** An MCP client with its own OAuth registration, like a real agent whose app can show questions. */
 class Agent {
+  questions = []; // what its app showed the user
+  reply = async () => ({ action: "decline" }); // what the user does then
+
   constructor(name) {
     this.name = name;
     const agent = this;
@@ -42,15 +47,25 @@ class Agent {
   }
 
   /** `consent` gets the address the agent opens in the browser and returns where the browser ended up. */
+  newClient() {
+    const client = new Client({ name: this.name, version: "1" }, { capabilities: { elicitation: { form: {} } }, versionNegotiation: { mode: "auto" } });
+    client.setRequestHandler("elicitation/create", async ({ params }) => {
+      this.questions.push(params.message);
+      return this.reply(params);
+    });
+    return client;
+  }
+
   async connect(consent) {
     const first = this.transport();
-    await assert.rejects(new Client({ name: this.name, version: "1" }).connect(first), UnauthorizedError);
+    await assert.rejects(this.newClient().connect(first), UnauthorizedError);
     const back = new URL(await consent(this.loginUrl.href.slice(origin.length)));
     assert.equal(back.origin + back.pathname, "http://localhost:4567/callback");
     assert.equal(back.searchParams.get("error"), null);
-    await first.finishAuth(back.searchParams.get("code"));
-    this.client = new Client({ name: this.name, version: "1" });
+    await first.finishAuth(back.searchParams);
+    this.client = this.newClient();
     await this.client.connect(this.transport());
+    assert.equal(this.client.getNegotiatedProtocolVersion(), "2026-07-28");
   }
 
   async call(name, args = {}) {
@@ -59,12 +74,10 @@ class Agent {
     return { text: r.content[0].text, isError: r.isError };
   }
 
-  /** Asks for a command and returns the id of the request. */
-  async ask(name) {
-    const r = await this.call(name);
-    assert.ok(!r.isError, r.text);
-    assert.match(r.text, /Nothing has been sent yet/);
-    return new RegExp(`${origin}/requests/([\\w-]+)`).exec(r.text)[1];
+  /** Uses a command while the user answers its question with `reply`. */
+  async command(name, reply) {
+    this.reply = typeof reply === "function" ? reply : async () => reply;
+    return this.call(name);
   }
 
   async tools() {
@@ -86,16 +99,9 @@ const a2 = new Agent("Second agent");
 const a3 = new Agent("Agent in another browser");
 const b1 = new Agent("Bob's agent");
 
-const requestPage = (who, id) => who.get(`/requests/${id}`);
-const answer = async (who, id, value) => who.submit(await requestPage(who, id), `/requests/${id}`, [["answer", value]]);
-async function settled(agent, id) {
-  for (let i = 0; i < 40; i++) {
-    const r = await agent.call("command_status", { request_id: id });
-    if (!/not answered yet/.test(r.text)) return r;
-    await sleep(250);
-  }
-  throw new Error("the command never settled");
-}
+/** Chooses the modes of commands on the settings page. All others are turned off. */
+const choose = async (who, modes) => who.submit(await who.get("/"), "/commands", Object.entries(modes));
+const ON = /value="(ask|allow)" selected/;
 const fordUrl = (page) => unescape(/<a href="([^"]+authorize[^"]+)"/.exec(page.text)[1]);
 /** Signs in on the page that asks for it, as `person` has to: on Ford's site, then with the pasted link. */
 const signIn = (who, page, person) => who.submit(page, "/ford/finish", [["link", ` ${ford.signIn(fordUrl(page), person)}\n`]]);
@@ -165,7 +171,7 @@ step("adding the MCP opens one page: Ford sign-in, bound to one browser, then co
 
 step("saying no to an agent gives it nothing", async () => {
   const agent = new Agent("Unwanted");
-  await assert.rejects(new Client({ name: "x", version: "1" }).connect(agent.transport()), UnauthorizedError);
+  await assert.rejects(agent.newClient().connect(agent.transport()), UnauthorizedError);
   const page = await alice.get(agent.loginUrl.href.slice(origin.length));
   const back = new URL((await alice.submit(page, "/authorize", [["answer", "deny"]])).location);
   assert.equal(back.searchParams.get("error"), "access_denied");
@@ -186,72 +192,78 @@ step("reading works, and commands are off", async () => {
 });
 
 step("an agent can't use the website, and other sites can't submit its forms", async () => {
-  const form = { method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" }, body: "command=unlock_vehicle" };
+  const form = { method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" }, body: "unlock_vehicle=allow" };
   assert.equal((await a1.raw("/commands", form)).status, 403);
   assert.match(await (await a1.raw("/")).text(), /<h1>Sign in with Ford/);
-  assert.equal((await alice.post("/commands", { command: "unlock_vehicle" })).status, 403);
+  assert.equal((await alice.post("/commands", { unlock_vehicle: "allow" })).status, 403);
   const csrf = /name="csrf" value="([^"]+)"/.exec((await alice.get("/")).text)[1];
   for (const Origin of ["https://evil.example", "https://other.dorne.dev", "null"]) {
-    assert.equal((await alice.post("/commands", { csrf, command: "unlock_vehicle" }, { Origin })).status, 403);
+    assert.equal((await alice.post("/commands", { csrf, unlock_vehicle: "allow" }, { Origin })).status, 403);
   }
   assert.equal((await a1.tools()).length, 4);
 });
 
-step("a command runs once, and only after its user approves it on the website", async () => {
-  await alice.submit(await alice.get("/"), "/commands", [["command", "lock_vehicle"], ["command", "unlock_vehicle"], ["command", "not_a_command"]]);
+step("a command is sent once, after its user says yes in the agent's app", async () => {
+  await choose(alice, { lock_vehicle: "ask", unlock_vehicle: "ask", not_a_command: "allow" });
   assert.deepEqual((await a1.tools()).slice(4), ["lock_vehicle", "unlock_vehicle"]);
-  const id = await a1.ask("unlock_vehicle");
-  assert.match((await a1.call("command_status", { request_id: id })).text, /waiting for the user/);
-  const page = await requestPage(alice, id);
-  assert.match(page.text, /Unlock the doors\?/);
-  assert.ok(page.text.includes(VIN) && page.text.includes("Work truck") && page.text.includes("Anyone near the vehicle"));
-
-  // The agent itself, another user, and a form without the token.
-  const approve = { method: "POST", headers: { Origin: origin, "Content-Type": "application/x-www-form-urlencoded" }, body: "answer=approve" };
-  assert.equal((await a1.raw(`/requests/${id}`, approve)).status, 403);
-  await assert.rejects(a1.client.callTool({ name: "approve", arguments: { request_id: id } }));
-  await signIn(bob, await bob.get("/"), "bob");
-  const bobCsrf = /name="csrf" value="([^"]+)"/.exec((await bob.get("/")).text)[1];
-  assert.equal((await requestPage(bob, id)).status, 404);
-  await bob.post(`/requests/${id}`, { csrf: bobCsrf, answer: "approve" });
-  assert.equal((await alice.post(`/requests/${id}`, { answer: "approve" })).status, 403);
-  await sleep(500);
-  assert.equal(ford.commands.length, 0);
-
-  const csrf = /name="csrf" value="([^"]+)"/.exec(page.text)[1];
-  await Promise.all([1, 2, 3, 4].map(() => alice.post(`/requests/${id}`, { csrf, answer: "approve" })));
-  assert.match((await settled(a1, id)).text, /Done: the vehicle confirmed unlock_vehicle/);
-  await alice.post(`/requests/${id}`, { csrf, answer: "approve" });
-  await sleep(300);
+  const done = await a1.command("unlock_vehicle", async (params) => {
+    assert.match(params.message, /Unlock the doors\?.*Work truck.*Anyone near the vehicle/);
+    assert.ok(params.message.includes(VIN));
+    await sleep(300);
+    assert.equal(ford.commands.length, 0);
+    return YES;
+  });
+  assert.equal(done.text, "Done: the vehicle confirmed unlock_vehicle.");
+  assert.equal(a1.questions.length, 1);
   assert.deepEqual(ford.commands.map((c) => c.type), ["unlock"]);
-  assert.match((await requestPage(alice, id)).text, /The vehicle confirmed it/);
+  // The model behind the agent can't answer for the user.
+  assert.ok((await a1.call("unlock_vehicle", { answer: "Yes" })).isError);
+  assert.match((await alice.get("/")).text, /Unlock the doors<br>.*<span>Done<\/span>/);
+  assert.equal(ford.commands.length, 1);
 });
 
-step("declined, failed, cut-off and turned-off commands", async () => {
-  const declined = await a1.ask("lock_vehicle");
-  await answer(alice, declined, "decline");
-  assert.match((await a1.call("command_status", { request_id: declined })).text, /did not approve/);
+step("no, a closed question and a disabled command send nothing", async () => {
+  assert.match((await a1.command("lock_vehicle", { action: "decline" })).text, /did not approve lock_vehicle, so nothing was sent/);
+  assert.match((await a1.command("lock_vehicle", { action: "accept", content: { answer: "No" } })).text, /did not approve/);
+  assert.match((await a1.command("lock_vehicle", { action: "cancel" })).text, /did not answer in time, so nothing was sent/);
+  await assert.rejects(a1.command("lock_vehicle", async () => {
+    await choose(alice, {});
+    return YES;
+  }), /has not turned it on/);
+  await sleep(300);
   assert.equal(ford.commands.length, 1);
+});
 
-  ford.commandResult = "FAILURE";
-  const failed = await a1.ask("lock_vehicle");
-  await answer(alice, failed, "approve");
-  assert.match((await settled(a1, failed)).text, /lock_vehicle failed: The vehicle reported a failure/);
-  ford.commandResult = "SUCCESS";
-
-  ford.dropCommands = true;
-  const cut = await a1.ask("lock_vehicle");
-  await answer(alice, cut, "approve");
-  assert.match((await settled(a1, cut)).text, /unknown.*may still be carried out/);
-  await sleep(500);
-  assert.equal(ford.commands.length, 3, "a command whose answer was lost must not be sent again");
-  ford.dropCommands = false;
-
-  const off = await a1.ask("lock_vehicle");
-  await alice.submit(await alice.get("/"), "/commands", []);
-  await answer(alice, off, "approve");
-  assert.match((await settled(a1, off)).text, /turned off, so nothing was sent/);
+step("an app that can't show questions sends nothing, unless the user allowed the command", async () => {
+  await choose(alice, { lock_vehicle: "ask" });
+  const old = new OldClient({ name: "Old app", version: "1" }, { capabilities: { elicitation: {} } });
+  await old.connect(new OldTransport(new URL(`${origin}/mcp`), { authProvider: a1.auth }));
+  const silent = new Client({ name: "Silent app", version: "1" }, { versionNegotiation: { mode: "auto" } });
+  await silent.connect(a1.transport());
+  for (const client of [old, silent]) {
+    const r = await client.callTool({ name: "lock_vehicle", arguments: {} });
+    assert.ok(r.isError);
+    assert.match(r.content[0].text, /^Nothing was sent.*can't show them the question/);
+  }
+  assert.equal(ford.commands.length, 1);
+  await choose(alice, { lock_vehicle: "allow" });
+  const asked = a1.questions.length;
+  assert.match((await old.callTool({ name: "lock_vehicle", arguments: {} })).content[0].text, /^Done/);
+  assert.match((await a1.call("lock_vehicle")).text, /^Done/);
+  assert.equal(a1.questions.length, asked);
   assert.equal(ford.commands.length, 3);
+});
+
+step("failed and cut-off commands", async () => {
+  await choose(alice, { lock_vehicle: "ask" });
+  ford.commandResult = "FAILURE";
+  assert.match((await a1.command("lock_vehicle", YES)).text, /lock_vehicle failed: The vehicle reported a failure/);
+  ford.commandResult = "SUCCESS";
+  ford.dropCommands = true;
+  assert.match((await a1.command("lock_vehicle", YES)).text, /unknown.*may still be carried out/);
+  await sleep(500);
+  assert.equal(ford.commands.length, 5, "a command whose answer was lost must not be sent again");
+  ford.dropCommands = false;
 });
 
 step("text from Ford can't reach the agent as instructions", async () => {
@@ -266,7 +278,7 @@ step("text from Ford can't reach the agent as instructions", async () => {
 });
 
 step("the same Ford account in another browser reaches the same stored account", async () => {
-  await alice.submit(await alice.get("/"), "/commands", [["command", "horn_and_lights"]]);
+  await choose(alice, { horn_and_lights: "ask" });
   const other = new Browser(origin);
   await a3.connect(async (path) => approve(other, await signIn(other, await other.get(path), "alice")));
   assert.deepEqual(await vins(a3), [VIN]);
@@ -285,17 +297,17 @@ step("the same Ford account in another browser reaches the same stored account",
 });
 
 step("users are apart from each other", async () => {
-  const home = await bob.get("/");
-  assert.doesNotMatch(home.text, /Claude|Agent in another browser| checked/);
+  const home = await signIn(bob, await bob.get("/"), "bob");
+  assert.match(home.text, /<h1>Settings/);
+  assert.doesNotMatch(home.text, /Claude|Agent in another browser/);
+  assert.doesNotMatch(home.text, ON);
   await b1.connect(async (path) => approve(bob, await bob.get(path)));
   assert.deepEqual(await vins(b1), [PEOPLE.bob.vin]);
   assert.deepEqual(await vins(a1), [VIN]);
   assert.ok((await b1.call("vehicle_status", { vin: PEOPLE.bob.vin })).text.includes(PEOPLE.bob.vin));
-  await alice.submit(await alice.get("/"), "/commands", [["command", "lock_vehicle"]]);
-  const id = await a1.ask("lock_vehicle");
-  assert.match((await b1.call("command_status", { request_id: id })).text, /no such request/);
+  // Turning on a command for one of them does nothing for the other.
+  await choose(alice, { lock_vehicle: "ask" });
   assert.equal((await b1.tools()).length, 4);
-  await answer(alice, id, "decline");
 });
 
 step("no secret is stored in the clear, logged or shown", async () => checkForLeaks(VIN));
@@ -303,8 +315,6 @@ step("no secret is stored in the clear, logged or shown", async () => checkForLe
 step("disconnecting one agent leaves the others", async () => {
   // Signed in already, so there is no second trip to Ford.
   await a2.connect(async (path) => approve(alice, await alice.get(path)));
-  const id = await a1.ask("lock_vehicle");
-  assert.match((await a2.call("command_status", { request_id: id })).text, /no such request/);
   const home = await alice.get("/");
   const row = home.text.split("<li>").find((li) => li.includes("Claude &lt;b&gt;Code") && li.includes("/agents/remove"));
   await alice.submit({ text: row }, "/agents/remove");
@@ -313,14 +323,13 @@ step("disconnecting one agent leaves the others", async () => {
   const refresh = await fetch(`${origin}/oauth/token`, { method: "POST", body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: a1.saved.refresh_token, client_id: a1.info.client_id }) });
   assert.equal(refresh.status, 400);
   assert.equal((await a2.raw("/mcp", rpc)).status, 200);
-  assert.match((await requestPage(alice, id)).text, /declined/);
   assert.equal((await b1.tools()).length, 4);
 });
 
 step("protocol details", async () => {
   const rpc = (body, headers = {}) => a2.raw("/mcp", { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
-  const modern = await rpc({ jsonrpc: "2.0", id: 1, method: "server/discover" }, { "MCP-Protocol-Version": "2026-07-28" });
-  assert.deepEqual([modern.status, await modern.text()], [400, ""]);
+  const newer = await rpc({ jsonrpc: "2.0", id: 1, method: "server/discover" }, { "MCP-Protocol-Version": "2099-01-01" });
+  assert.deepEqual([newer.status, (await newer.json()).error.code], [400, -32602]);
   assert.equal((await a2.raw("/mcp")).status, 405);
   assert.equal((await rpc({ jsonrpc: "2.0", method: "notifications/initialized" })).status, 202);
   assert.equal((await (await rpc({ jsonrpc: "2.0", id: 1, method: "nope" })).json()).error.code, -32601);
@@ -336,7 +345,8 @@ step("deleting the account deletes everything", async () => {
   // Whoever comes back starts with nothing.
   const home = await signIn(alice, await alice.get("/"), "alice");
   assert.match(home.text, /<h1>Settings/);
-  assert.doesNotMatch(home.text, /Second agent| checked|\/requests\//);
+  assert.doesNotMatch(home.text, /Second agent|Recent commands/);
+  assert.doesNotMatch(home.text, ON);
   await assert.rejects(a2.tools());
   await alice.submit(home, "/delete", [["sure", "yes"]]);
   await bob.submit(await bob.get("/"), "/delete", [["sure", "yes"]]);

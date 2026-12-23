@@ -203,6 +203,19 @@ it("a browser that opens /mcp gets to the sign-in page, and agents still get the
   expect((await rpc(access_token, "tools/list")).status).toBe(200);
 });
 
+it("the sign-in page explains the Network tab first, with the names Chrome shows there", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const { text } = await new Browser(ORIGIN).get("/ford");
+  const network = text.indexOf("<strong>Network</strong>");
+  // The panel only lists what happens while it is open, so it has to come before signing in.
+  expect(network).toBeGreaterThan(0);
+  expect(text.indexOf("Now sign in.")).toBeGreaterThan(network);
+  expect(text.indexOf("<code>?state=</code>")).toBeGreaterThan(text.indexOf("Now sign in."));
+  expect(text.indexOf("<strong>Console</strong>")).toBeGreaterThan(text.indexOf("<summary>Can't find that line?"));
+  expect(text).toContain('placeholder="fordapp://userauthorized/?…"');
+  expect(text).not.toContain("Failed to launch");
+});
+
 it("the browser's whole error message can be pasted, and a cut one never reaches Ford", async () => {
   const net = mockFord("1FTFW1ED5NFA00001");
   const browser = new Browser(ORIGIN);

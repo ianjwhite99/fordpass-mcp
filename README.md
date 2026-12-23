@@ -90,10 +90,10 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
 
 2. The agent opens a page in your browser with three steps:
    1. Open Ford's sign-in page from there. It opens in a new tab. Don't sign in yet.
-   2. In Ford's tab, open the browser's Console (Ctrl+Shift+J, or Cmd+Option+J on a Mac), then sign in. The page seems stuck afterwards, and the Console shows a red line, "Failed to launch 'fordapp://userauthorized/...'". Copy the whole line.
+   2. In Ford's tab, open the browser's developer tools (Ctrl+Shift+J, or Cmd+Option+J on a Mac), choose **Network**, then sign in. The page seems stuck afterwards. Near the end of the list is a line with a name that starts with `?state=` or `?code=`. Right-click it and choose **Copy > Copy URL**.
    3. Paste it on the first page and select **Sign in**.
 
-   This takes a computer, because a phone's browser can't show that link. The steps are for Chrome and Edge. Nobody has seen the red line with the real Ford yet, so the page also explains how to find the link in the Network tab.
+   This takes a computer, because a phone's browser can't show that link. The steps are for Chrome and Edge. They were checked in Chrome 159 with a stand-in for Ford's page, not with the real one. A whole Console line with the link in it ("Failed to launch 'fordapp://userauthorized/...'") can be pasted too, but Chrome 159 no longer shows the link there.
 3. Approve the agent on the page that follows.
 4. Commands are off. Tick the ones agents may ask for on the settings page, `https://fordpass.dorne.dev`.
 

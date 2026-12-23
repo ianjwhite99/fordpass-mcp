@@ -86,8 +86,8 @@ const MAX_FAILURES = 3;
 const FAILURE_PAUSE_S = 300;
 
 const SESSION_ENDED = "Ford ended this session; sign in to Ford again";
-const BAD_LINK = "Ford's link isn't in what you pasted; copy the whole line from step 2 and paste it again";
-const CUT_LINK = "the link you pasted is cut short; copy the whole line from step 2 again, up to its end";
+const BAD_LINK = "Ford's link isn't in what you pasted; copy the link again as in step 2";
+const CUT_LINK = "the link you pasted is cut short; copy it again as in step 2, and paste all of it";
 
 const signIn = (why: string) => new FordError("sign_in", why);
 const unavailable = (why: string) => new FordError("unavailable", why);

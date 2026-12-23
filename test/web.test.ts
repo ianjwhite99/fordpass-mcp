@@ -20,7 +20,7 @@ let limiterState: ReturnType<typeof fakeState>;
 let ip: string;
 
 /** A command that is on, on the settings page. */
-const ON = /value="(ask|allow)" selected/;
+const ON = /value="(ask|allow)" checked/;
 
 /** Where the account of a name is kept. */
 const idOf = (name: string): string => createHash("sha256").update(name).digest("hex");
@@ -185,8 +185,8 @@ it("Ford is the only way in, and a new account has every command allowed", async
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();
   const home = (await browser.get("/")).text;
-  expect(home.match(/value="allow" selected/g)).toHaveLength(9);
-  expect(home).not.toMatch(/value="(ask|off)" selected/);
+  expect(home.match(/value="allow" checked/g)).toHaveLength(9);
+  expect(home).not.toMatch(/value="(ask|off)" checked/);
   for (const path of ["/admin", "/admin/login", "/login", "/join"]) expect((await new Browser(ORIGIN).get(path)).status).toBe(404);
   for (const path of ["/login", "/join", "/new-key"]) expect((await browser.post(path, { key: "x" })).status).toBe(403);
   const page = await new Browser(ORIGIN).get("/");
@@ -249,10 +249,10 @@ it("the same Ford account always reaches the same account here, and another one 
   const first = await join("alice");
   await first.submit(await first.get("/"), "/commands", [["lock_vehicle", "ask"]]);
   const second = await join("alice");
-  expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="ask" selected/);
+  expect((await second.get("/")).text).toMatch(/name="lock_vehicle" value="ask" checked/);
   expect(users.size).toBe(1);
   const other = await join("bob");
-  expect((await other.get("/")).text).toMatch(/name="lock_vehicle">.*?value="allow" selected/);
+  expect((await other.get("/")).text).toMatch(/name="lock_vehicle" value="allow" checked/);
   expect([...users.keys()].sort()).toEqual(["alice", "bob"].map((p) => idOf(`ford/${fordUserId(p)}`)).sort());
 
   // Someone else signing in to Ford in a browser takes it over, and the session before it ends.
@@ -260,7 +260,7 @@ it("the same Ford account always reaches the same account here, and another one 
   await signIn(second, "bob");
   expect(second.cookies.get("__Host-fp_session")).toContain(idOf(`ford/${fordUserId("bob")}`));
   expect(await users.get(aliceId)!.hasSession(secret)).toBe(false);
-  expect((await second.get("/")).text).toMatch(/name="lock_vehicle">.*?value="allow" selected/);
+  expect((await second.get("/")).text).toMatch(/name="lock_vehicle" value="allow" checked/);
 });
 
 it("nothing that is typed, pasted or put into a cookie says who someone is", async () => {
@@ -414,7 +414,7 @@ it("token requests are limited per network, and renewals per connection", async 
   const renew = (refresh_token: string, client_id: string) => token({ grant_type: "refresh_token", refresh_token, client_id });
   let { refresh_token } = agent;
   // Getting the first token counted too.
-  for (let i = 0; i < 39; i++) {
+  for (let i = 0; i < 19; i++) {
     const response = await renew(refresh_token, agent.client_id);
     expect(response.status).toBe(200);
     ({ refresh_token } = (await response.json()) as { refresh_token: string });
@@ -422,8 +422,8 @@ it("token requests are limited per network, and renewals per connection", async 
   expect((await renew(refresh_token, agent.client_id)).status).toBe(429);
   expect((await renew(other.refresh_token, other.client_id)).status).toBe(200);
 
-  // 42 so far, because the refused one didn't count.
-  for (let i = 0; i < 258; i++) expect((await token({ grant_type: "refresh_token", refresh_token: "bad", client_id: "x" })).status).not.toBe(429);
+  // 22 so far, because the refused one didn't count.
+  for (let i = 0; i < 278; i++) expect((await token({ grant_type: "refresh_token", refresh_token: "bad", client_id: "x" })).status).not.toBe(429);
   expect((await token({})).status).toBe(429);
   ip = "203.0.113.2";
   expect((await token({})).status).not.toBe(429);
@@ -515,13 +515,15 @@ it("a connected agent still renews after the daily total, however much other con
   const total = () => (limiterState.storage.sql.exec("SELECT coalesce(sum(count), 0) AS n FROM hits WHERE key = 'token/unknown'").one() as { n: number }).n;
   expect(total()).toBe(0);
 
-  // One stranger's own 51 connections, each used up to its limit: over 2,000 requests.
+  // One stranger's own connections share a limit, so more of them don't get more KV writes.
   const stranger = "e".repeat(64);
-  for (let g = 0; g < 51; g++) {
+  const passed = [];
+  for (let g = 0; g < 6; g++) {
     await env.OAUTH_KV.put(`grant:${stranger}:g${g}`, "{}");
     ip = `198.51.100.${g}`;
-    for (let i = 0; i < 40; i++) expect((await token({ grant_type: "refresh_token", refresh_token: `${stranger}:g${g}:x`, client_id: "x" })).status).not.toBe(429);
+    for (let i = 0; i < 20; i++) passed.push((await token({ grant_type: "refresh_token", refresh_token: `${stranger}:g${g}:x`, client_id: "x" })).status !== 429);
   }
+  expect(passed.filter(Boolean)).toHaveLength(80);
   expect(total()).toBe(0);
 
   // And the total for requests about no connection, used up.
@@ -596,7 +598,34 @@ it("a disconnected agent gets 401 for everything, even while its token still wor
   const [userId, secret] = browser.cookies.get("__Host-fp_session")!.split(".") as [string, string];
   const user = users.get(userId)!;
   await user.removeAgent(secret, (await user.account(secret)).agents[0]!.id);
+  // Its app may go on calling. Each look for its grant lists KV keys, and the free plan allows few of those.
+  const list = vi.spyOn(env.OAUTH_KV, "list");
   expect(await statuses()).toEqual([401, 401, 401, 401, 401, 401]);
+  expect(await statuses()).toEqual([401, 401, 401, 401, 401, 401]);
+  expect(list.mock.calls.length).toBeLessThanOrEqual(3);
+  // Nor does disconnecting an agent that never was.
+  list.mockClear();
+  const home = await browser.get("/");
+  const csrf = /name="csrf" value="([^"]+)"/.exec(home.text)![1]!;
+  expect((await browser.post("/agents/remove", { csrf, id: "made-up" })).status).toBe(303);
+  expect(list).not.toHaveBeenCalled();
+});
+
+it("an app can't change the page's security policy with the host it registers", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const browser = await join();
+  const open = async (redirect_uri: string) => {
+    const { client_id } = (await (await register({ redirect_uris: [redirect_uri] })).json()) as { client_id: string };
+    return browser.request(`/authorize?${new URLSearchParams({ response_type: "code", client_id, redirect_uri, scope: "vehicle", code_challenge: "c".repeat(43), code_challenge_method: "S256" })}`);
+  };
+  for (const bad of ["https://a;sandbox;x.example/cb", "https://*/cb"]) {
+    const answer = await open(bad);
+    expect([bad, answer.status]).toEqual([bad, 400]);
+    expect(answer.headers.get("Content-Security-Policy")).toMatch(/form-action 'self' ;/);
+  }
+  const good = await open("https://app.example:8443/cb");
+  expect(good.status).toBe(200);
+  expect(good.headers.get("Content-Security-Policy")).toContain("form-action 'self' https://app.example:8443;");
 });
 
 it("a bad request from an app is answered here, never by a redirect to the app", async () => {

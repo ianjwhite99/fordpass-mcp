@@ -5,6 +5,7 @@
   "compatibility_date": "2026-12-01",
   // Needed to look up agents that identify themselves with a URL.
   "compatibility_flags": ["global_fetch_strictly_public"],
+  // To run your own server, change `routes`, `PUBLIC_ORIGIN` and the KV `id`. See docs/deploy.md.
   // No account id: Cloudflare's build deploys to the account that owns it.
   "routes": [{ "pattern": "fordpass.dorne.dev", "custom_domain": true }],
   "workers_dev": false,

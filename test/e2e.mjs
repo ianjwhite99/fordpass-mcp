@@ -208,7 +208,7 @@ step("an agent can't use the website, and other sites can't submit its forms", a
   assert.match(await (await a1.raw("/")).text(), /<h1>Sign in with Ford/);
   assert.equal((await alice.post("/commands", { unlock_vehicle: "allow" })).status, 403);
   const csrf = /name="csrf" value="([^"]+)"/.exec((await alice.get("/")).text)[1];
-  for (const Origin of ["https://evil.example", "https://other.dorne.dev", "null"]) {
+  for (const Origin of ["https://evil.example", "https://other.example", "null"]) {
     assert.equal((await alice.post("/commands", { csrf, unlock_vehicle: "allow" }, { Origin })).status, 403);
   }
   assert.equal((await a1.tools()).length, 4);
@@ -340,7 +340,7 @@ step("users are apart from each other", async () => {
   const home = await signIn(bob, await bob.get("/"), "bob");
   assert.match(home.text, /<h1>Settings/);
   assert.doesNotMatch(home.text, /Claude|Agent in another browser/);
-  assert.equal(home.text.match(/value="allow" selected/g).length, 9);
+  assert.equal(home.text.match(/value="allow" checked/g).length, 9);
   await choose(bob, {});
   await b1.connect(async (path) => approve(bob, await bob.get(path)));
   assert.deepEqual(await vins(b1), [PEOPLE.bob.vin]);
@@ -387,7 +387,7 @@ step("deleting the account deletes everything", async () => {
   const home = await signIn(alice, await alice.get("/"), "alice");
   assert.match(home.text, /<h1>Settings/);
   assert.doesNotMatch(home.text, /Second agent|Recent commands/);
-  assert.equal(home.text.match(/value="allow" selected/g).length, 9);
+  assert.equal(home.text.match(/value="allow" checked/g).length, 9);
   await assert.rejects(a2.tools());
   await alice.submit(home, "/delete", [["sure", "yes"]]);
   await bob.submit(await bob.get("/"), "/delete", [["sure", "yes"]]);

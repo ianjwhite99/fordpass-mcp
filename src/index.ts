@@ -23,7 +23,7 @@ const agentHandler = {
     if (response) return response;
     // The user disconnected this agent, or the account is gone, so its token is worth nothing even if it has not
     // expired. Without its grant it can't renew the token either, so its app starts over and asks the user.
-    await revokeGrants(env, userId, agentId);
+    if ((await takeLimits(env, LIMITS.revoke(`${userId}/${agentId}`))) === 0) await revokeGrants(env, userId, agentId);
     return new Response(null, {
       status: 401,
       headers: { "WWW-Authenticate": `Bearer error="invalid_token", resource_metadata="${env.PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/mcp"` },

@@ -89,6 +89,8 @@ export class User extends DurableObject<Env> {
   private readonly fordLock = new Mutex();
   /** Commands being sent, by the id of their request. */
   private readonly running = new Map<string, Promise<void>>();
+  /** Those of them that must not be sent any more, because the user disconnected Ford or deleted the account. */
+  private readonly halted = new Set<string>();
   private readonly vault = new Vault(this.env.TOKEN_KEY, this.ctx.id.toString());
   private readonly net = new FetchNet(this.env.FORD_TEST_SERVER);
   private readonly auth = new FordAuth(this.net, { load: () => this.loadTokens(), save: (t) => this.saveTokens(t) }, this.fordLock, nowS);
@@ -251,6 +253,7 @@ export class User extends DurableObject<Env> {
 
   /** Deletes the account. The caller also revokes the OAuth grants. */
   async destroy(): Promise<void> {
+    this.haltRunning();
     // Waits for a token refresh in progress, which would otherwise save the tokens again.
     await this.fordLock.run(() => this.ctx.storage.deleteAll());
   }
@@ -258,6 +261,7 @@ export class User extends DurableObject<Env> {
   /** Removes Ford's tokens and declines what is waiting. The account and its agents stay, and work again after the next sign-in. */
   async fordDisconnect(secret: string): Promise<void> {
     await this.session(secret);
+    this.haltRunning();
     await this.fordLock.run(async () => {
       this.sql.exec("UPDATE account SET ford_tokens = NULL, ford_region = '', ford_ended = 0");
       this.sql.exec("DELETE FROM vehicles");
@@ -288,10 +292,15 @@ export class User extends DurableObject<Env> {
     return id;
   }
 
-  /** Takes effect at once, whatever tokens the agent still holds. The caller also revokes the OAuth grant. */
-  async removeAgent(secret: string, id: string): Promise<void> {
+  /**
+   * Takes effect at once, whatever tokens the agent still holds. Returns whether there was such an agent. If so, the
+   * caller also revokes the OAuth grant.
+   */
+  async removeAgent(secret: string, id: string): Promise<boolean> {
     await this.session(secret);
+    if (this.agentName(id) === null) return false;
     this.dropAgent(id);
+    return true;
   }
 
   private dropAgent(id: string): void {
@@ -321,14 +330,29 @@ export class User extends DurableObject<Env> {
   private start(r: CommandRequest, approval: CommandRequest["approval"]): void {
     this.sql.exec("UPDATE requests SET state = 'running', approval = ?, expires_at = ? WHERE id = ?", approval, nowS() + RUN_MAX_AGE_S, r.id);
     // It goes on even if the agent's app hangs up.
-    const run = this.execute(r).finally(() => this.running.delete(r.id));
+    const run = this.execute(r).finally(() => {
+      this.running.delete(r.id);
+      this.halted.delete(r.id);
+    });
     this.running.set(r.id, run);
     this.ctx.waitUntil(run);
   }
 
+  /** At once, without waiting for the lock: a token refresh in progress holds it, and the command goes out right after. */
+  private haltRunning(): void {
+    for (const id of this.running.keys()) this.halted.add(id);
+  }
+
+  /** Why a command that was started must not be sent after all, or null. */
+  private stopped(r: CommandRequest): string | null {
+    if (this.halted.has(r.id) || !this.exists()) return "Ford was disconnected before the command was sent, so nothing was sent";
+    if (this.agentName(r.agentId) === null) return "the agent was disconnected before the command was sent, so nothing was sent";
+    return this.commands()[r.tool] === "off" ? "the command was turned off before it was sent, so nothing was sent" : null;
+  }
+
   private async execute(r: CommandRequest): Promise<void> {
     try {
-      const outcome = await this.api.run(r.vin, r.tool);
+      const outcome = await this.api.run(r.vin, r.tool, () => this.stopped(r));
       this.settle(r.id, outcome.state, "why" in outcome ? outcome.why : "");
     } catch (e) {
       if (e instanceof FordError) return this.settle(r.id, "failed", e.why);

@@ -3,7 +3,7 @@ import type { Limit, Limiter } from "./limits";
 import type { User } from "./user";
 
 export interface Env {
-  /** The address people use, without a path, such as https://fordpass.dorne.dev. */
+  /** The address people use, without a path, such as https://fordpass.example.com. */
   PUBLIC_ORIGIN: string;
   /** Secret. Long random text; encrypts Ford's tokens. */
   TOKEN_KEY: string;

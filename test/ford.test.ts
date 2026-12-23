@@ -61,6 +61,28 @@ describe("sign-in", () => {
     }
   });
 
+  it("finds the link in whatever was pasted around it, and refuses one that was cut", () => {
+    const link = "fordapp://userauthorized/?state=s&code=eyJ.a-b_c";
+    for (const text of [
+      `Failed to launch '${link}' because the scheme does not have a registered handler.`,
+      `authorize?client_id=x:1 Failed to launch '${link}' because the scheme does not have a registered handler.\n`,
+      `Not allowed to launch '${link}' because a user gesture is required.`,
+      `Prevented navigation to “${link}” due to an unknown protocol.`,
+      // Copied without the start of the line, and with an older attempt above it.
+      `${link}' because the scheme`,
+      `Failed to launch 'fordapp://userauthorized/?state=old&code=old' because x.\nFailed to launch '${link}' because x.`,
+    ]) expect(codeFrom(text, "fordapp", "s"), text).toBe("eyJ.a-b_c");
+
+    for (const cut of [`Failed to launch '${link}`, "Failed to launch 'fordapp://userauthorized/?state=s&code=ey…b_c' because", "fordapp://userauthorized/?state=s&code=ey…b_c"]) {
+      expect(() => codeFrom(cut, "fordapp", "s"), cut).toThrow("cut short");
+    }
+    const line = (url: string) => `Failed to launch '${url}' because the scheme does not have a registered handler.`;
+    expect(() => codeFrom(line("fordapp://userauthorized/?state=t&code=c"), "fordapp", "s")).toThrow("different sign-in");
+    for (const bad of ["lincolnapp://userauthorized/?state=s&code=c", "xfordapp://userauthorized/?state=s&code=c", "fordapp://userauthorized.evil/?state=s&code=c", "fordapp://userauthorized/?code=c", "fordapp://userauthorized/?state=s"]) {
+      expect(() => codeFrom(line(bad), "fordapp", "s"), bad).toThrow("isn't in what you pasted");
+    }
+  });
+
   it("learns who signed in only from Ford's answer to the code", async () => {
     const p = await begin("usa", NOW);
     const redeem = () => redeemCode(net, p, "SECRETcode", NOW);

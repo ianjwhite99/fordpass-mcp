@@ -135,9 +135,21 @@ ul.rows > li > div { min-width: 0; overflow-wrap: anywhere; }
 .plate strong { display: block; font-size: 1.1rem; }
 .plate span { font: 600 clamp(.95rem, 4.6vw, 1.25rem)/1.6 ui-monospace, monospace; letter-spacing: .12em; }
 ol { padding-left: 1.3rem; } ol li { margin-bottom: .6rem; } ol li::marker { font-weight: 650; color: var(--quiet); }
+ol.steps { list-style: none; padding: 0; margin: 0 0 1rem; counter-reset: step; }
+ol.steps > li { counter-increment: step; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; margin-block: 1rem; }
+ol.steps > li > h2 { display: flex; gap: .7rem; align-items: center; margin-bottom: .75rem; }
+ol.steps > li > h2::before {
+  content: counter(step); flex: none; width: 1.9rem; height: 1.9rem; border-radius: 50%; display: grid; place-items: center; font-size: 1rem;
+  background: var(--accent); color: var(--on-accent);
+}
+ol.steps > li > :last-child, ol.steps form > :last-child { margin-bottom: 0; }
+textarea + .small { margin-top: -.5rem; }
+kbd { font: 600 .85em ui-monospace, monospace; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: .1em .4em; background: var(--paper); }
+.keys { white-space: nowrap; }
 code { font: .9em ui-monospace, monospace; overflow-wrap: anywhere; }
 details { margin-top: 1rem; }
-summary { cursor: pointer; font-weight: 600; padding-block: .6rem; color: var(--bad); }
+summary { cursor: pointer; font-weight: 600; padding-block: .6rem; color: var(--accent); }
+summary.bad { color: var(--bad); }
 details form { margin-top: .5rem; }
 section > :last-child, section form > :last-child, section ul.rows:last-child { margin-bottom: 0; }
 .check + button { margin-top: .75rem; }

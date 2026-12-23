@@ -1,6 +1,7 @@
 import { OAuthProvider, type OAuthResourceContext } from "@cloudflare/workers-oauth-provider";
 import { readBody } from "./body";
 import { type AgentProps, configProblem, type Env, takeLimits, userStub } from "./env";
+import { redirect } from "./html";
 import { LIMITS, networkOf } from "./limits";
 import { handleMcp } from "./mcp";
 import { handleWeb, revokeGrants, SCOPE } from "./web";
@@ -78,6 +79,10 @@ async function refuseFlood(request: Request, path: string, env: Env): Promise<Re
   return new Request(request.url, { method: "POST", headers, body });
 }
 
+/** Whether a person opened the agents' address in a browser. Agents never ask for a web page. */
+const isBrowserVisit = (request: Request, path: string): boolean =>
+  request.method === "GET" && /^\/mcp\/?$/.test(path) && !request.headers.has("Authorization") && /\btext\/html\b/i.test(request.headers.get("Accept") ?? "");
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const problem = configProblem(env);
@@ -87,6 +92,7 @@ export default {
     }
     const url = new URL(request.url);
     if (url.origin !== env.PUBLIC_ORIGIN) return new Response("Wrong address.\n", { status: 421 });
+    if (isBrowserVisit(request, url.pathname)) return redirect("/");
     try {
       const checked = await refuseFlood(request, url.pathname, env);
       if (checked instanceof Response) return checked;

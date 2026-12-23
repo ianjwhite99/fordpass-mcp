@@ -88,11 +88,18 @@ Cloudflare's docs: [builds](https://developers.cloudflare.com/workers/ci-cd/buil
    claude mcp add --transport http fordpass https://fordpass.dorne.dev/mcp
    ```
 
-2. The agent opens a page in your browser. Sign in there on Ford's own site, and paste the link it ends at, which starts with `fordapp://`. This takes a computer, because the link can only be copied from the browser's developer tools.
+2. The agent opens a page in your browser with three steps:
+   1. Open Ford's sign-in page from there. It opens in a new tab. Don't sign in yet.
+   2. In Ford's tab, open the browser's Console (Ctrl+Shift+J, or Cmd+Option+J on a Mac), then sign in. The page seems stuck afterwards, and the Console shows a red line, "Failed to launch 'fordapp://userauthorized/...'". Copy the whole line.
+   3. Paste it on the first page and select **Sign in**.
+
+   This takes a computer, because a phone's browser can't show that link. The steps are for Chrome and Edge. Nobody has seen the red line with the real Ford yet, so the page also explains how to find the link in the Network tab.
 3. Approve the agent on the page that follows.
 4. Commands are off. Tick the ones agents may ask for on the settings page, `https://fordpass.dorne.dev`.
 
-A browser stays signed in for 30 days, so another agent on the same computer only needs step 3. In another browser, sign in with the same FordPass account and you reach the same settings, agents and commands. Approving a command also takes a browser that is signed in, so in practice a computer, not a phone.
+If you open `https://fordpass.dorne.dev/mcp` in a browser, you get to the same sign-in page, or to the settings if you are signed in.
+
+A browser stays signed in for 30 days, so another agent in the same browser only needs step 3. After that, signing in takes the same steps again. In another browser, sign in with the same FordPass account and you reach the same settings, agents and commands. Approving a command also takes a browser that is signed in, so in practice a computer, not a phone.
 
 ### Accounts from before
 

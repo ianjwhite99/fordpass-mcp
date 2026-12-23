@@ -128,7 +128,7 @@ async function signInPage(request: Request, env: Env, next: string, { problem, s
   const s = started ?? (await readSignIn(env, cookie(request, PENDING_COOKIE), PENDING_MAX_AGE_S / 2)) ?? (await startSignIn(env, REGIONS[0]!.key))!;
   setCookie(PENDING_COOKIE, s.sealed, PENDING_MAX_AGE_S, headers);
   const csrf = hidden("csrf", await csrfOf(s.sealed));
-  const { scheme } = findRegion(s.region)!;
+  const { scheme, label } = findRegion(s.region)!;
   const why = next.startsWith("/authorize") ? "An AI agent wants to use your Ford. Sign in with your FordPass account first. Then you decide about the agent."
     : next.startsWith("/requests") ? "An AI agent wants your approval. Sign in with your FordPass account to see what for."
     : "Let an AI agent check your Ford, and ask you before it does anything to it. Sign in with your FordPass account.";
@@ -136,32 +136,56 @@ async function signInPage(request: Request, env: Env, next: string, { problem, s
 <h1>Sign in with Ford</h1>
 <p>${why}</p>
 ${error(problem ?? null)}
+<p><strong>Use a computer, with Chrome or Edge.</strong> A phone can't show the link you need to copy.</p>
 <section class="notice">
 <h2>Before you start</h2>
-<p>This uses Ford's private app API. Ford may block it, or lock a FordPass account that uses it, which would lock you out of the FordPass app too. A second FordPass account that shares the vehicle is safer.</p>
-<p>You sign in on Ford's own page, so this site never sees your password. It keeps the access Ford gives it, encrypted. Whoever runs this site could use that access, so go on only if you trust them.</p>
+<p>This uses Ford's private app service. Ford may block it or lock your FordPass account, and then the FordPass app stops working for you too. A second FordPass account that shares the vehicle is safer.</p>
+<p>You type your password only on Ford's site. This site keeps the access Ford gives it, encrypted, and whoever runs this site could use it. Go on only if you trust them.</p>
 </section>
-<section>
-<h2>On a computer, not a phone</h2>
+<ol class="steps">
+<li>
+<h2>Open Ford's sign-in page</h2>
+<p>It opens in a new tab. <strong>Don't sign in yet.</strong></p>
+<a href="${s.url}" class="button" target="_blank" rel="noreferrer noopener">Open Ford's sign-in page</a>
+<details>
+<summary>Account country: ${label} (change)</summary>
 <form method="post" action="/ford/start" class="inline">
 ${csrf}${hidden("next", next)}
 <label for="region">Where your FordPass account is registered</label>
 <select id="region" name="region">${REGIONS.map((r) => html`<option value="${r.key}"${r.key === s.region && html` selected`}>${r.label}</option>`)}</select>
 <button class="plain">Change</button>
 </form>
+</details>
+</li>
+<li>
+<h2>Sign in there and copy the link</h2>
 <ol>
-<li>Open a new tab, press F12 to open the developer tools, and choose <strong>Network</strong>.</li>
-<li>Right-click <a href="${s.url}" target="_blank" rel="noreferrer noopener">Ford's sign-in page</a>, copy the link, and open it in that tab.</li>
-<li>Sign in. The page then keeps spinning, which is expected.</li>
-<li>The last request in the list starts with <code>${scheme}://userauthorized/</code>. Right-click it, copy its whole URL, and paste it here. Don't give it to anyone else, or to an agent.</li>
+<li>In Ford's tab, press <span class="keys"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>J</kbd></span>. On a Mac, press <span class="keys"><kbd>Cmd</kbd> + <kbd>Option</kbd> + <kbd>J</kbd></span>. A panel called Console opens.</li>
+<li>Now sign in. Afterwards the page keeps loading and seems stuck. That's expected.</li>
+<li>In the Console, find the red line that starts with “Failed to launch” and has <code>${scheme}://userauthorized</code> in it. Select the whole line and copy it.</li>
 </ol>
+<p>Paste it only here. Don't send it to anyone, or to an AI agent.</p>
+<details>
+<summary>No red line? Find the link another way</summary>
+<ol>
+<li>In the same panel, choose <strong>Network</strong> at the top. In other browsers, <kbd>F12</kbd> usually opens the panel.</li>
+<li>Look at the end of the list for a line that starts with <code>${scheme}://userauthorized</code>. If the list is empty, keep the panel open and do step 1 again in that tab: right-click the button, copy the link, and open it there.</li>
+<li>Right-click that line and copy its URL.</li>
+</ol>
+</details>
+</li>
+<li>
+<h2>Paste it here</h2>
 <form method="post" action="/ford/finish">
 ${csrf}${hidden("next", next)}
-<label for="link">The link you copied</label>
-<textarea id="link" name="link" autocomplete="off" spellcheck="false" placeholder="${scheme}://userauthorized/?state=…&code=…" required></textarea>
+<label for="link">The line you copied</label>
+<textarea id="link" name="link" autocomplete="off" spellcheck="false" aria-describedby="link-help" placeholder="Failed to launch '${scheme}://userauthorized/?…" required></textarea>
+<p id="link-help" class="quiet small">Paste all of it. We find the link in it.</p>
 <button>Sign in</button>
 </form>
-</section>`, { status, headers });
+</li>
+</ol>
+<p class="quiet"><strong>Been here before?</strong> The steps are the same every time. This browser then stays signed in for ${SESSION_S / 86_400} days.</p>`, { status, headers });
 }
 
 async function homePage(env: Env, v: Visitor, problem: string | null = null): Promise<Response> {
@@ -209,7 +233,7 @@ ${past.length > 0 && html`<section>
 <form method="post" action="/logout/everywhere">${hidden("csrf", v.csrf)}<button class="plain">Sign out in every browser</button></form>
 </div>
 <details>
-<summary>Delete my data</summary>
+<summary class="bad">Delete my data</summary>
 <p>This disconnects every agent and deletes your account here, with the saved Ford sign-in and the command history. It doesn't change your Ford account.</p>
 <form method="post" action="/delete">${hidden("csrf", v.csrf)}
 <label class="check"><input type="checkbox" name="sure" value="yes" required> I want to delete everything</label>
@@ -307,7 +331,7 @@ async function signIn(request: Request, path: string, env: Env, form: Form): Pro
   const next = safeNext(field(form, "next"));
   const sealed = cookie(request, PENDING_COOKIE);
   if (!sealed || !sameText(field(form, "csrf"), await csrfOf(sealed))) {
-    return signInPage(request, env, next, { problem: "That page was out of date, or belongs to another browser. Use the link below.", status: 403 });
+    return signInPage(request, env, next, { problem: "That page was out of date, or belongs to another browser. Start again from step 1.", status: 403 });
   }
   if (path === "/ford/start") {
     const started = await startSignIn(env, field(form, "region"));
@@ -319,7 +343,7 @@ async function signIn(request: Request, path: string, env: Env, form: Form): Pro
     if ("waitS" in done) return signInPage(request, env, next, { problem: `Too many Ford sign-ins. ${waitText(done.waitS)}`, status: 429, headers: retryAfter(done.waitS), started: same });
     if (done.again) return signInPage(request, env, next, { problem: done.problem, status: 400, started: same });
     const started = await startSignIn(env, same?.region ?? REGIONS[0]!.key);
-    return signInPage(request, env, next, { problem: `${done.problem} Start again with the new link below.`, status: 400, started });
+    return signInPage(request, env, next, { problem: `${done.problem} Start again from step 1.`, status: 400, started });
   }
   // This browser may have been signed in already, perhaps as someone else.
   const before = await visitor(request, env);

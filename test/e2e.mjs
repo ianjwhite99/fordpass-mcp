@@ -127,6 +127,14 @@ step("strangers get nothing", async () => {
   assert.match(page.headers.get("Content-Security-Policy"), /default-src 'none'.*frame-ancestors 'none'/);
 });
 
+step("a browser at the agents' address gets to the sign-in page", async () => {
+  const visit = await new Browser(origin).request("/mcp", { headers: { Accept: "text/html,*/*;q=0.8" } });
+  assert.deepEqual([visit.status, visit.location], [303, "/"]);
+  const agent = await fetch(`${origin}/mcp`, { redirect: "manual", headers: { Accept: "text/event-stream" } });
+  assert.equal(agent.status, 401);
+  assert.match(agent.headers.get("WWW-Authenticate"), /resource_metadata/);
+});
+
 step("adding the MCP opens one page: Ford sign-in, bound to one browser, then consent", async () => {
   await a1.connect(async (path) => {
     let page = await alice.get(path);
@@ -142,7 +150,8 @@ step("adding the MCP opens one page: Ford sign-in, bound to one browser, then co
     const wrong = await alice.submit(page, "/ford/finish", [["link", link.replace(/state=[^&]+/, "state=other")]]);
     assert.match(wrong.text, /belongs to a different sign-in/);
     assert.equal(ford.count("/oauth2/v2.0/token"), 0);
-    page = await alice.submit(wrong, "/ford/finish", [["link", ` ${link}\n`]]);
+    // As Chrome's Console shows it.
+    page = await alice.submit(wrong, "/ford/finish", [["link", `Failed to launch '${link}' because the scheme does not have a registered handler.\n`]]);
     assert.match(page.text, /Let Claude &lt;b&gt;Code&lt;\/b&gt; use your Ford\?/);
     assert.match(page.text, /app on your own computer/);
     assert.match(page.headers.get("Content-Security-Policy"), /form-action 'self' http:\/\/localhost:4567;/);

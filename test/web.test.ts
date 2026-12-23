@@ -177,6 +177,44 @@ it("Ford is the only way in, and a new account has its commands off", async () =
   expect(page.text).not.toMatch(/account key|type="password"|name="(email|user|vin)/i);
 });
 
+it("a browser that opens /mcp gets to the sign-in page, and agents still get their 401", async () => {
+  mockFord("1FTFW1ED5NFA00001");
+  const Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+  for (const path of ["/mcp", "/mcp/", "/mcp?x=1"]) {
+    const response = await call(path, { headers: { Accept } });
+    expect([path, response.status, response.headers.get("Location"), response.headers.get("Cache-Control")]).toEqual([path, 303, "/", "no-store"]);
+  }
+  const browser = new Browser(ORIGIN);
+  const visit = async () => browser.follow(await browser.request("/mcp", { headers: { Accept } }));
+  expect((await visit()).text).toContain("<h1>Sign in with Ford");
+  await signIn(browser, "alice");
+  expect((await visit()).text).toContain("<h1>Settings");
+
+  const agents: RequestInit[] = [
+    {}, { headers: { Accept: "*/*" } }, { headers: { Accept: "text/event-stream" } }, { headers: { Accept, Authorization: "Bearer a:b:c" } },
+    { method: "POST", headers: { Accept }, body: "{}" }, { method: "POST", headers: { Accept: "application/json, text/event-stream" }, body: "{}" },
+  ];
+  for (const init of agents) {
+    const response = await call("/mcp", init);
+    expect([init, response.status, response.headers.get("WWW-Authenticate")]).toEqual([init, 401, expect.stringContaining("resource_metadata")]);
+  }
+  const { access_token } = await connect(browser);
+  expect((await call("/mcp", { headers: { Accept, Authorization: `Bearer ${access_token}` } })).status).toBe(405);
+  expect((await rpc(access_token, "tools/list")).status).toBe(200);
+});
+
+it("the browser's whole error message can be pasted, and a cut one never reaches Ford", async () => {
+  const net = mockFord("1FTFW1ED5NFA00001");
+  const browser = new Browser(ORIGIN);
+  const page = await browser.get("/ford");
+  const line = `Failed to launch '${linkFor(page, "alice")}' because the scheme does not have a registered handler.`;
+  const cut = await browser.submit(page, "/ford/finish", [["link", line.slice(0, line.indexOf("' because") - 3)]]);
+  expect([cut.status, net.sent.length]).toEqual([400, 0]);
+  expect(cut.text).toContain("cut short");
+  expect(fordUrl(cut)).toEqual(fordUrl(page));
+  expect((await browser.submit(cut, "/ford/finish", [["link", line]])).text).toContain("<h1>Settings");
+});
+
 it("the same Ford account always reaches the same account here, and another one never does", async () => {
   mockFord("1FTFW1ED5NFA00001");
   const first = await join("alice");

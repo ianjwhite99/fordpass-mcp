@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fordpass",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Puts the source code into .public, for the pages at /source and for `git clone`.
+  "build": { "command": "node scripts/publish-source.mjs" },
+  "assets": { "directory": ".public", "binding": "ASSETS" },
+  // Lets /source say which version is running.
+  "version_metadata": { "binding": "VERSION" },
+  // Needed to look up agents that identify themselves with a URL.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  // To run your own server, change `PUBLIC_ORIGIN`. See docs/deploy.md.
+  // No account id: Cloudflare's build deploys to the account that owns it.
+  // Serves the address that Cloudflare gives every Worker. The server answers only at `PUBLIC_ORIGIN`.
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": { "PUBLIC_ORIGIN": "https://fordpass.ianwhite.workers.dev" },
+  // TOKEN_KEY is added in the dashboard after the first deploy. Listing it as required here would make
+  // that deploy fail. Until it exists, the Worker answers every request with 503.
+  // No id: the first deploy creates the namespace `fordpass-oauth-kv`, and later deploys keep using it.
+  "kv_namespaces": [{ "binding": "OAUTH_KV" }],
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER", "class_name": "User" },
+      { "name": "LIMITER", "class_name": "Limiter" }
+    ]
+  },
+  // The free plan has only SQLite Durable Objects.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["User", "Limiter"] }],
+  // Errors only. Invocation logs would record addresses and headers.
+  "observability": { "enabled": true, "logs": { "invocation_logs": false } }
+}

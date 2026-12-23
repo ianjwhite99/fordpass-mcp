@@ -1,0 +1,16 @@
+# Build output
+node_modules/
+.wrangler/
+/.public/
+
+# Never commit sign-in data or local settings
+tokens.json*
+pending.json*
+refresh.json*
+config.json
+/state/
+*.pem
+*.key
+.env*
+.dev.vars*
+secrets.env

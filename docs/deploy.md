@@ -12,9 +12,9 @@ You need:
 ## 1. Set your address
 
 1. In the Cloudflare dashboard, open **Workers & Pages** and find your subdomain, which ends in `.workers.dev`. Every account has its own, and **Change** next to it lets you pick another. Settle on it before the first deploy, because it is part of your server's address.
-2. In your copy of `wrangler.jsonc`, set `PUBLIC_ORIGIN` to `https://fordpass-mcp.<your subdomain>.workers.dev`, with no slash at the end. `fordpass-mcp` is the `name` in the same file. The value in the repository belongs to another server.
+2. In your copy of `wrangler.jsonc`, set `PUBLIC_ORIGIN` to `https://fordpass.<your subdomain>.workers.dev`, with no slash at the end. `fordpass` is the `name` in the same file. The value in the repository belongs to another server.
 
-You don't have to create any storage. The first deploy creates the KV namespace `fordpass-mcp-oauth-kv` in your account, and later deploys keep using it.
+You don't have to create any storage. The first deploy creates the KV namespace `fordpass-oauth-kv` in your account, and later deploys keep using it.
 
 To use a domain in your Cloudflare account instead, such as `fordpass.example.com`:
 
@@ -32,7 +32,7 @@ The server answers at one address only. If you change it later, everyone has to 
 
    | Setting | Value |
    |---|---|
-   | Project name | `fordpass-mcp`, the same as `name` in `wrangler.jsonc` |
+   | Project name | `fordpass`, the same as `name` in `wrangler.jsonc` |
    | Production branch | `main` |
    | Build command | Leave empty |
    | Deploy command | `npx wrangler deploy` |
@@ -73,7 +73,7 @@ An account is only updated when something reaches it, and Cloudflare can restore
 ## If something goes wrong
 
 - **The build fails:** read its log in the Worker's **Deployments** tab.
-- **The build says that `fordpass-mcp-oauth-kv` already exists:** an earlier deploy created the namespace and then failed. Copy its ID from **Storage & databases > Workers KV** and add it in `wrangler.jsonc`, as `"id"` next to `"binding": "OAUTH_KV"`.
+- **The build says that `fordpass-oauth-kv` already exists:** an earlier deploy created the namespace and then failed. Copy its ID from **Storage & databases > Workers KV** and add it in `wrangler.jsonc`, as `"id"` next to `"binding": "OAUTH_KV"`.
 - **The build says that you need a `workers.dev` subdomain:** open **Workers & Pages** once and choose one, then run the build again.
 - **The build fails at `publish-source.mjs`:** it needs Git and a checkout of your repository, not only the files.
 - **"This server is not set up yet." doesn't go away:** `TOKEN_KEY` is missing or shorter than 32 characters, or `PUBLIC_ORIGIN` isn't a plain `https://` address. The Worker's logs say which.

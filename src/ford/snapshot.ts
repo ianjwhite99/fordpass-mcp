@@ -31,7 +31,8 @@ const CHARGE_STATES = [
 ];
 const POWER_TYPES = ["AC_BASIC", "AC_SMART", "DC_FAST", "DC_COMBO", "NONE", "UNKNOWN", "INVALID"];
 const DIESEL_FILTER_STATES = ["NORMAL_OPERATION", "CLEANING_IN_PROGRESS", "AT_LIMIT", "OVER_LIMIT", "OVERLOADED", "UNKNOWN", "INVALID"];
-const PRO_POWER_STATES = ["ON", "OFF", "NONE", "NO_FAULT", "FAULT", "UNKNOWN", "INVALID"];
+/** Owners saw `OK`, `DCACBOVERCURRENT` (the bed outlets were overloaded), `HIGH`, `LOW` and `OFF`: docs/how-it-works.md has the sources. */
+const PRO_POWER_STATES = ["OK", "DCACBOVERCURRENT", "HIGH", "LOW", "ON", "OFF", "NONE", "NO_FAULT", "FAULT", "UNKNOWN", "INVALID"];
 
 /** The warnings whose Ford name is known, so that they can be named outside `untrusted_text`. */
 const WARNINGS = new Map([

@@ -52,7 +52,7 @@ export const COMMANDS: readonly CommandTool[] = [
   command("Vehicle", "refresh_vehicle", "Wake the vehicle for fresh data", "Wakes the vehicle so it reports fresh data. It drains the 12 V battery a little and is limited to 24 a day."),
   command("Vehicle", "refresh_pro_power", "Ask for fresh Pro Power data", "Asks the vehicle once for live Pro Power Onboard data: a reading every 3 seconds for 10 minutes. vehicle_status shows the latest one as pro_power. After the 10 minutes the last reading stays there, so go by its updated_at. "
     + "It can't turn the outlets on or off. It counts as one of the 24 refreshes a day, so don't repeat it unless the user asks. "
-    + "UNVERIFIED: the owner of one F-150 Lightning reports that this request works, but nobody has confirmed it with this server or on other vehicles. Tell the user so, and never say that it worked unless pro_power has a new updated_at."),
+    + "UNVERIFIED: the owners of an F-150 Lightning and a 2023 F-150 PowerBoost report that this request works, but nobody has confirmed it with this server or on other vehicles. Tell the user so, and never say that it worked unless pro_power has a new updated_at."),
   command("Vehicle", "trailer_light_check", "Run the trailer light check", `Starts or stops flashing the lights of a connected trailer, to check them. Ford doesn't tell whether the vehicle did it. ${UNVERIFIED}`),
   command("Vehicle", "set_guard_mode", "Turn guard mode on or off", `Turns guard mode, which watches over the parked vehicle, on or off. ${UNVERIFIED}`, true),
   command("Charging", "charge_start", "Start charging", "Starts charging a plugged-in electric vehicle."),

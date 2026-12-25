@@ -117,6 +117,15 @@ describe("Pro Power", () => {
     });
   });
 
+  it("knows the words that owners saw", () => {
+    const words = (fault: string, mode: string) => power({
+      fault_status: { stringValue: fault }, current_power_mode: { stringValue: mode }, bed_power_status: { stringValue: "Off" }, frunk_power_status: { stringValue: "Off" },
+    });
+    expect(words("Ok", "High")).toEqual({ fault_status: "OK", mode: "HIGH", bed_status: "OFF", frunk_status: "OFF" });
+    expect(words("DcacbOvercurrent", "Low")).toEqual({ fault_status: "DCACBOVERCURRENT", mode: "LOW", bed_status: "OFF", frunk_status: "OFF" });
+    expect(words("DcacbSomethingElse", "Off")).toMatchObject({ fault_status: "UNRECOGNIZED", mode: "OFF" });
+  });
+
   it("leaves out what is absent or unreadable, and keeps Ford's text out", () => {
     expect(power({}, { updateTime: TIME })).toBeUndefined();
     expect(power({ outlet_a_usage_status: { stringValue: "250" }, outlet_b_usage_status: { longValue: "2 kW" }, frunk_outlet_power_output: {} })).toBeUndefined();

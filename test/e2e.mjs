@@ -464,8 +464,13 @@ step("horn length, charging settings, trailer lights and Pro Power reach the veh
     properties: { chargeSettings: { globalDCTargetSoc: 85, globalReserveSoc: 85, globalTargetSoc: 85, globalCurrentLimit: 24 } },
   }]);
   assert.match(b1.questions.at(-1), /^Change the charging settings: limit 85 % for AC, DC and the reserve, AC current at most 24 A\? Vehicle: Bob's truck/);
-  assert.deepEqual(await sent("trailer_light_check", { action: "start" }), ["Done: the vehicle confirmed trailer_light_check.", { type: "startTrailerLightCheck", version: undefined, properties: {} }]);
-  assert.deepEqual(await sent("refresh_pro_power"), ["Done: the vehicle confirmed refresh_pro_power.", { type: "updatePTTBStatusCommand", version: "1.0.0", properties: {} }]);
+  const trailer = `/api.vehicle.ford.com/api/vehicles/${PEOPLE.bob.vin}/trailerlightcheckactivation`;
+  for (const [action, method, word, on] of [["start", "PUT", "starting", true], ["stop", "DELETE", "stopping", false]]) {
+    assert.deepEqual(await sent("trailer_light_check", { action }), [`Ford accepted ${word} the trailer light check, but doesn't tell whether the vehicle did it.`]);
+    assert.equal(ford.requests.at(-1), `${method} ${trailer}`);
+    assert.equal(ford.trailerChecks.has(PEOPLE.bob.vin), on);
+  }
+  assert.deepEqual(await sent("refresh_pro_power"), ["Done: the vehicle confirmed refresh_pro_power.", { type: "updatePTTBStatusCommand", version: "1.0.0", properties: { frequencyAndDuration: { frequency: 3, duration: 10 } } }]);
 
   const none = async (name, args, why) => {
     const [text, ...commands] = await sent(name, args);
@@ -481,6 +486,7 @@ step("horn length, charging settings, trailer lights and Pro Power reach the veh
   const { capabilities } = ford;
   ford.capabilities = { trailerLightCheck: "NoDisplay" };
   await none("trailer_light_check", { action: "stop" }, /doesn't list a trailer light check/);
+  assert.equal(ford.count("trailerlightcheckactivation"), 2);
   await none("refresh_pro_power", {}, /doesn't list Pro Power Onboard/);
   ford.capabilities = capabilities;
 });

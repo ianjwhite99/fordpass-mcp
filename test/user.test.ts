@@ -375,7 +375,7 @@ it("commands that are newer than an account start off in it, and a new account a
   if ("problem" in signedIn) throw new Error(signedIn.problem);
   expect((await bob.account(signedIn.secret)).commands).toMatchObject(Object.fromEntries(newer.map((name) => [name, "allow"])));
   await settle();
-  expect(net.count("/commands") + net.count("zonelighting") + net.count("/gmfi/")).toBe(0);
+  expect(net.count("/commands") + net.count("trailerlightcheck") + net.count("zonelighting") + net.count("/gmfi/")).toBe(0);
 });
 
 it("a yes counts only for the length of the horn that the question named", async () => {

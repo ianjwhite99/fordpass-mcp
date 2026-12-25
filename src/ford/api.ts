@@ -5,7 +5,8 @@
  * (Apache-2.0, see ../../NOTICE). Those for the climate settings are from its commit
  * 03b00325f7601114abbf167cb6d3351da3619f7a, `req_remote_climate` and `__request_command`, and from `set_rcc_int` in
  * `fordpass_handler.py`. `sansio.py` in Tatsh/pyfordpass builds the same two requests. Zone lighting, the charging
- * settings, the trailer light check, Pro Power and guard mode are from the same commit of ha-fordpass.
+ * settings, Pro Power and guard mode are from the same commit of ha-fordpass, which has its pull request 317 for Pro
+ * Power. The trailer light check is from the description of its pull request 321: the code there still has the old request.
  */
 import { type FordAuth, FordError, type Session, USER_AGENT } from "./auth";
 import { type Changes, climateJson, merge, type Profile, profileIn, report } from "./climate";
@@ -34,9 +35,9 @@ const KINDS = {
   charge_cancel: "cancelGlobalChargeCommand",
 } as const;
 /** The commands that go to the vehicle service. */
-export type VehicleCommand = keyof typeof KINDS | "horn_and_lights" | typeof SET_CHARGING | "trailer_light_check" | "refresh_pro_power";
+export type VehicleCommand = keyof typeof KINDS | "horn_and_lights" | typeof SET_CHARGING | "refresh_pro_power";
 /** The commands that go to Ford's own service, which gives nothing to follow them by. */
-export type FordCommand = "zone_lighting" | "set_guard_mode";
+export type FordCommand = "zone_lighting" | "trailer_light_check" | "set_guard_mode";
 export const SET_CHARGING = "set_charging_settings";
 /** Changes what Ford has saved, and Ford passes it on to the vehicle. */
 export const SET_CLIMATE = "set_climate_settings";
@@ -74,6 +75,12 @@ const ZONES: Record<string, string> = { all: "0", front: "1", rear: "2", driver:
 /** The lights take a while to come on, and only then a zone. */
 const LIGHTS_SETTLE_MS = 5000;
 
+/**
+ * How the FordPass app asks for live Pro Power readings: one every 3 seconds (`frequency`), for 10 minutes (`duration`).
+ * The vehicle stops by itself after that, and nothing here asks again.
+ */
+const PRO_POWER_TIMING = { frequency: 3, duration: 10 };
+
 /** What Ford's list of capabilities has to say yes to before one of these is sent. */
 const NEEDS = {
   zone_lighting: ["zoneLighting", "zone lighting"],
@@ -92,8 +99,7 @@ interface Order {
 function orderFor(c: VehicleCommand, o: Options): Order {
   switch (c) {
     case "horn_and_lights": return { type: "startPanicCue", properties: { duration: Number(o["seconds"] ?? 3) } };
-    case "trailer_light_check": return { type: o["action"] === "start" ? "startTrailerLightCheck" : "stopTrailerLightCheck", properties: {} };
-    case "refresh_pro_power": return { type: "updatePTTBStatusCommand", version: "1.0.0", properties: {} };
+    case "refresh_pro_power": return { type: "updatePTTBStatusCommand", version: "1.0.0", properties: { frequencyAndDuration: PRO_POWER_TIMING } };
     case "charge_start": case "charge_pause": case "charge_cancel": return { type: KINDS[c], version: "1.0.1" };
     case SET_CHARGING: return { type: "updateChargeSettingsCommand", version: "1.0.1", properties: { chargeSettings: chargeSettings(o) } };
     default: return { type: KINDS[c], properties: {} };
@@ -156,6 +162,7 @@ export class FordApi {
       if (refused === null) return null;
       throwIf(refused || null);
       if (command === "zone_lighting") return this.setZone(s, vin, options["zone"] ?? "", stopped);
+      if (command === "trailer_light_check") return this.checkTrailer(s, vin, options["action"] === "start", stopped);
       if (command === "set_guard_mode") return this.setGuardMode(s, vin, options["state"] === "on", stopped);
       return this.attempt(s, vin, command, options, stopped);
     });
@@ -280,6 +287,13 @@ export class FordApi {
       problem = e.why;
     }
     return { state: "unknown", why: `Ford accepted turning the zone lights on, but choosing the zone (${zone}) failed: ${problem.replace(", so nothing was sent", "")}. The lights may be on, and stay on` };
+  }
+
+  /** The path has no slash at the end, unlike those for the zone lights. */
+  private async checkTrailer(s: Session, vin: string, start: boolean, stopped: () => string | null): Promise<Outcome | null> {
+    const answer = await this.change(s, start ? "PUT" : "DELETE", `${VEHICLES_URL}/${vin}/trailerlightcheckactivation`, stopped);
+    if (!answer || "state" in answer) return answer;
+    return { state: "sent", why: `Ford accepted ${start ? "starting" : "stopping"} the trailer light check, but doesn't tell whether the vehicle did it` };
   }
 
   private async readGuardMode(s: Session, vin: string): Promise<Record<string, Json> | null> {

@@ -27,7 +27,7 @@ This is an [MCP](https://modelcontextprotocol.io) server that you can also host 
 | `charge_start`, `charge_pause`, `charge_cancel` | Controls charging on electric vehicles |
 | `set_charging_settings` | Changes the charge limit and the charging current on electric and plug-in hybrid vehicles. [What else it changes](docs/how-it-works.md#charging-settings) |
 | `trailer_light_check` | Starts or stops the trailer light check. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
-| `refresh_pro_power` | Asks the vehicle for fresh Pro Power Onboard data. It doesn't switch outlets. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
+| `refresh_pro_power` | Asks the vehicle for 10 minutes of live Pro Power Onboard data. It doesn't switch outlets. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
 | `set_guard_mode` | Turns guard mode on or off. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
 
 Everything from `lock_vehicle` down is a command. The others only read. **Unverified** means that the source of the request says it doesn't work there, or has it switched off.

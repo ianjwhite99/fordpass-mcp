@@ -27,6 +27,7 @@ export class MockFord {
   /** What Ford lists for every vehicle. */
   capabilities = { zoneLighting: "Display", trailerLightCheck: "Display", proPowerOnBoard: "Display", guardMode: "Display" };
   engineType = "BEV";
+  trailerChecks = new Set(); // VINs whose trailer lights are being checked
   zoneFails = false; // refuse to choose a zone once the lights are on
   lights = new Map(); // VIN -> the zone that is on, by Ford's number
   guard = new Set(); // VINs with guard mode on
@@ -183,10 +184,25 @@ export class MockFord {
         return [200, {}];
       }
     }
+    // As the description of ha-fordpass pull request 321 has it: no slash at the end, and no body.
+    const trailer = /^api\/vehicles\/(\w+)\/trailerlightcheckactivation$/.exec(path);
+    if (host === "api.vehicle.ford.com" && trailer && ["PUT", "DELETE"].includes(req.method)) {
+      if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
+      this.expect(req.headers["application-id"], "no Application-Id");
+      this.expect(body === "", "a body where Ford's app sends none");
+      this.checkOwner(req.headers["auth-token"], trailer[1]);
+      req.method === "PUT" ? this.trailerChecks.add(trailer[1]) : this.trailerChecks.delete(trailer[1]);
+      return [200, {}];
+    }
     if (host === "api.autonomic.ai" && path.endsWith("/commands")) {
       if (!this.live.auto.has(bearer)) return [401, {}];
       this.checkOwner(bearer, path);
       const command = JSON.parse(body);
+      this.expect(!command.type.includes("TrailerLightCheck"), "a trailer light check at the old address");
+      // Seconds between two readings, and minutes until they stop, as in ha-fordpass pull request 317.
+      if (command.type === "updatePTTBStatusCommand") {
+        this.expect(JSON.stringify(command.properties) === '{"frequencyAndDuration":{"frequency":3,"duration":10}}', "a Pro Power refresh without the app's timing");
+      }
       this.expect((command.version !== undefined) === path.startsWith("v1beta/"), "a version belongs to the beta address, and only there");
       this.commands.push(command);
       if (this.dropCommands) return null;

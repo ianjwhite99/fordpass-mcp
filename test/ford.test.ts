@@ -365,15 +365,37 @@ describe("commands that depend on the vehicle", () => {
     expect(JSON.parse(net.sent.at(-1)!.body!).properties.chargeSettings).not.toHaveProperty("globalCurrentLimit");
   });
 
-  it("have the bodies that ha-fordpass sends for the trailer lights and Pro Power", async () => {
-    for (const [c, o, type, version] of [["trailer_light_check", { action: "start" }, "startTrailerLightCheck"], ["trailer_light_check", { action: "stop" }, "stopTrailerLightCheck"], ["refresh_pro_power", {}, "updatePTTBStatusCommand", "1.0.0"]] as const) {
-      net.sockets.push([done(type)]);
-      expect(await run(c, o)).toEqual({ state: "done" });
-      expect(JSON.parse(net.sent.at(-1)!.body!)).toEqual({ type, ...(version && { version }), properties: {}, tags: {}, wakeUp: true });
-      expect(net.sent.at(-1)!.url).toBe(`https://api.autonomic.ai/${version ? "v1beta" : "v1"}/command/vehicles/${VIN}/commands`);
+  it("ask once for Pro Power readings every 3 seconds for 10 minutes, as ha-fordpass pull request 317 does", async () => {
+    net.sockets.push([done("updatePTTBStatusCommand")]);
+    expect(await run("refresh_pro_power")).toEqual({ state: "done" });
+    expect(sent()).toEqual([`POST api.autonomic.ai/v1beta/command/vehicles/${VIN}/commands`]);
+    expect(JSON.parse(net.sent.at(-1)!.body!)).toEqual({
+      type: "updatePTTBStatusCommand", version: "1.0.0", tags: {}, wakeUp: true,
+      properties: { frequencyAndDuration: { frequency: 3, duration: 10 } },
+    });
+    // It wakes the vehicle just as refresh_vehicle does, and nothing waits to do it again.
+    expect([refreshes, waits, net.open_]).toEqual([1, [], 0]);
+  });
+
+  it("check the trailer lights with the request from ha-fordpass pull request 321", async () => {
+    const url = `https://api.vehicle.ford.com/api/vehicles/${VIN}/trailerlightcheckactivation`;
+    // Ford may answer with nothing at all.
+    for (const [action, method, word, answer] of [["start", "PUT", "starting", [200, {}]], ["stop", "DELETE", "stopping", [204, ""]]] as [string, string, string, [number, unknown]][]) {
+      net.sent.length = 0;
+      net.on("/trailerlightcheckactivation", answer);
+      expect(await run("trailer_light_check", { action })).toEqual({ state: "sent", why: `Ford accepted ${word} the trailer light check, but doesn't tell whether the vehicle did it` });
+      expect(sent()).toHaveLength(1);
+      expect(net.sent.at(-1)).toMatchObject({ method, url, headers: { "auth-token": "SECRETford0", "Application-Id": REGIONS[0]!.appId } });
+      expect(net.sent.at(-1)!.body).toBeUndefined();
     }
-    // It wakes the vehicle just as refresh_vehicle does.
-    expect(refreshes).toBe(1);
+    expect([net.count("/commands"), refreshes]).toEqual([0, 0]);
+    net.on("/trailerlightcheckactivation", [404, {}]);
+    expect(await why(run("trailer_light_check", { action: "start" }))).toBe("refused: Ford refused the command (HTTP 404)");
+    net.on("/trailerlightcheckactivation", new NetError("timed out"));
+    expect(await run("trailer_light_check", { action: "start" })).toMatchObject({ state: "unknown", why: expect.stringContaining("may still be carried out") });
+    net.sent.length = 0;
+    expect(await why(run("trailer_light_check", { action: "start" }, () => "it was turned off, so nothing was sent"))).toMatch(/nothing was sent/);
+    expect(sent()).toEqual([]);
   });
 
   it("turn the zone lights on before they choose a zone", async () => {

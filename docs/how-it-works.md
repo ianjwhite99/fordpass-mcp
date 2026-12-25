@@ -27,6 +27,27 @@ Once an app has been able to show the question, a yes in the chat no longer coun
 
 For a command that no agent should ever use, choose **Off**.
 
+## Climate settings
+
+`climate_settings` and `set_climate_settings` read and change the profile that Ford saves for remote climate control. They don't start the climate. `remote_start` does.
+
+- **A change keeps the rest.** Ford replaces the whole profile at once, so the server reads it, changes only what the agent named, and writes all of it back, including entries it doesn't know. Changes from this server run one after another, so they can't undo each other. One made in the FordPass app at the same moment can still be lost.
+- **Nothing confirms that the vehicle has it.** Ford's answer to a change has no ID to follow. The server reads the profile again and reports what Ford shows then, even if that is still the old value.
+- **It doesn't guess.** If Ford has no profile for the vehicle, doesn't list a setting, or holds a value for it that the server doesn't know, nothing is sent. Save the settings once in the FordPass app in the first case.
+- **Values.** Ford keeps the temperature in steps of 0.5 °C, so 72 °F becomes 22 °C (71.6 °F). Seats take `off`, `heat_1` to `heat_3` and `cool_1` to `cool_3`. The server doesn't check whether a seat can cool.
+- **Every change also sends `crccStateFlag: "On"`**, as both projects below do. What Ford does with it isn't documented.
+
+None of this has been tried with a real vehicle. The requests come from these files:
+
+| What | Source |
+|---|---|
+| `POST /api/rcc/profile/status`, `PUT /api/rcc/profile/update` and their headers | [ha-fordpass, `fordpass_bridge.py`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py): `req_remote_climate`, `__request_command` |
+| The body of a change, and the names of the settings | [ha-fordpass, `fordpass_handler.py`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py): `set_rcc_int` |
+| Temperatures and seat levels | [ha-fordpass, `const_shared.py`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_shared.py), and `select.py` for `HI` and `LO` |
+| The same two requests, as a second source | [pyfordpass, `sansio.py`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py): `get_remote_climate`, `set_remote_climate` |
+
+The two disagree about seats: pyfordpass writes `Low`, `Medium` and `High`, and has no cooling. This server uses ha-fordpass's `Heated1` to `Heated3` and `Cooled1` to `Cooled3`.
+
 ## Which apps can connect
 
 An app registers itself, either with a published ID (Client ID Metadata Document) or through dynamic client registration. It has to use the authorization code flow with PKCE (S256). The answer can go to:
@@ -58,7 +79,7 @@ People who share a FordPass account share the account here. Anyone who can sign 
 | Data | How |
 |---|---|
 | Ford's tokens | Encrypted with AES-256-GCM, with a key that whoever runs the server doesn't have. See [below](#who-can-open-fords-tokens) |
-| Vehicle names and VINs, connected agents, the last 50 commands | In the user's own Durable Object, not encrypted by this server |
+| Vehicle names and VINs, connected agents, the last 50 commands, with the climate settings they asked for and what Ford showed then | In the user's own Durable Object, not encrypted by this server |
 | Vehicle status, including location | Not stored |
 | Your Ford password | Never reaches the server |
 

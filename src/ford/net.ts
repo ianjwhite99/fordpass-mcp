@@ -9,7 +9,7 @@ export class NetError extends Error {
 }
 
 export interface NetRequest {
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "PUT";
   url: string;
   headers: Record<string, string>;
   body?: string;

@@ -2,9 +2,12 @@
  * The vehicle API: garage, status and commands.
  *
  * The URLs, headers, command names and state names are from ha-fordpass `fordpass_bridge.py`
- * (Apache-2.0, see ../../NOTICE).
+ * (Apache-2.0, see ../../NOTICE). Those for the climate settings are from its commit
+ * 03b00325f7601114abbf167cb6d3351da3619f7a, `req_remote_climate` and `__request_command`, and from `set_rcc_int` in
+ * `fordpass_handler.py`. `sansio.py` in Tatsh/pyfordpass builds the same two requests.
  */
 import { type FordAuth, FordError, type Session, USER_AGENT } from "./auth";
+import { type Changes, climateJson, merge, type Profile, profileIn, report } from "./climate";
 import { type Net, NetError, type NetResponse, type Socket } from "./net";
 import { get, isSuccess, type Json, label, parse, Snapshot, textIn } from "./snapshot";
 
@@ -17,7 +20,7 @@ export interface Vehicle {
   year: string;
 }
 
-/** The commands, with what Ford calls them. */
+/** The commands to the vehicle, with what Ford calls them. */
 const KINDS = {
   lock_vehicle: "lock",
   unlock_vehicle: "unlock",
@@ -29,15 +32,21 @@ const KINDS = {
   charge_pause: "pauseGlobalChargeCommand",
   charge_cancel: "cancelGlobalChargeCommand",
 } as const;
-export type Command = keyof typeof KINDS;
+export type VehicleCommand = keyof typeof KINDS;
+/** Changes what Ford has saved, and Ford passes it on to the vehicle. */
+export const SET_CLIMATE = "set_climate_settings";
+export type Command = VehicleCommand | typeof SET_CLIMATE;
 
 /**
- * How a command that Ford accepted ended. `sent`: there is no confirmation to wait for. `unknown`: no
- * final answer came in time, and it may still happen.
+ * How a command that Ford accepted ended. `sent`: there is no confirmation to wait for, and `why` holds what is known
+ * instead. `unknown`: no final answer came in time, and it may still happen.
  */
-export type Outcome = { state: "done" | "sent" } | { state: "failed" | "unknown"; why: string };
+export type Outcome = { state: "done" | "sent" } | { state: "sent" | "failed" | "unknown"; why: string };
 
 const GARAGE_URL = "https://api.vehicle.ford.com/api/fpcpl-user-garage-service/v1/user/garage";
+/** Reading is a POST with the VIN in the body. */
+const CLIMATE_READ_URL = "https://api.vehicle.ford.com/api/rcc/profile/status";
+const CLIMATE_WRITE_URL = "https://api.vehicle.ford.com/api/rcc/profile/update";
 const COMMAND_URL = "https://api.autonomic.ai/v1/command/vehicles";
 /** Charging commands exist only here, and only this one wants a `version`. */
 const COMMAND_BETA_URL = "https://api.autonomic.ai/v1beta/command/vehicles";
@@ -53,9 +62,9 @@ const MAY_STILL_HAPPEN = "the command may still be carried out";
 /** A VIN goes into request paths, so nothing but letters and digits passes. */
 export const isVin = (s: string): boolean => /^[A-Z0-9]{17}$/.test(s);
 
-const isCharging = (c: Command): boolean => c.startsWith("charge_");
+const isCharging = (c: VehicleCommand): boolean => c.startsWith("charge_");
 
-function commandBody(c: Command): string {
+function commandBody(c: VehicleCommand): string {
   const type = KINDS[c];
   if (isCharging(c)) return JSON.stringify({ tags: {}, type, version: "1.0.1", wakeUp: true });
   return JSON.stringify({ properties: c === "horn_and_lights" ? { duration: 3 } : {}, tags: {}, type, wakeUp: true });
@@ -86,9 +95,25 @@ export class FordApi {
    * the command is allowed and that the user approved it. `stopped` is asked again right before sending, because
    * renewing the tokens can take long enough for the user to change their mind. It says why not to send, or null.
    */
-  run(vin: string, command: Command, stopped: () => string | null = () => null): Promise<Outcome> {
+  run(vin: string, command: VehicleCommand, stopped: () => string | null = () => null): Promise<Outcome> {
     checkVin(vin);
     return this.authorized((s) => this.attempt(s, vin, command, stopped));
+  }
+
+  /** The settings for remote climate control that Ford has saved, with no free text in them. */
+  async climate(vin: string): Promise<Record<string, string>> {
+    checkVin(vin);
+    return climateJson(await this.authorized((s) => this.readClimate(s, vin)));
+  }
+
+  /**
+   * Changes some of those settings and reports what Ford shows then. Ford takes only all of them at once, so they are
+   * read first. Two of these at the same time could undo each other: the caller has to run them one by one. `stopped`
+   * is as for `run`.
+   */
+  setClimate(vin: string, changes: Changes, stopped: () => string | null = () => null): Promise<Outcome> {
+    checkVin(vin);
+    return this.authorized((s) => this.writeClimate(s, vin, changes, stopped));
   }
 
   /**
@@ -112,10 +137,7 @@ export class FordApi {
       r = await this.net.send({
         method: "GET",
         url: GARAGE_URL,
-        headers: {
-          "User-Agent": USER_AGENT, "Content-Type": "application/json", "auth-token": s.ford,
-          "Application-Id": s.region.appId, countryCode: s.region.country, locale: s.region.locale,
-        },
+        headers: { ...fordHeaders(s), countryCode: s.region.country, locale: s.region.locale },
       });
     } catch (e) {
       throw e instanceof NetError ? new FordError("unavailable", `cannot reach Ford: ${e.why}`) : e;
@@ -131,6 +153,53 @@ export class FordApi {
     }
     if (!Array.isArray(list)) throw new FordError("unavailable", "Ford's vehicle list has an unknown form");
     return list.map(vehicle).filter((v) => v !== null);
+  }
+
+  private async readClimate(s: Session, vin: string): Promise<Profile | null> {
+    let r: NetResponse;
+    try {
+      r = await this.net.send({ method: "POST", url: CLIMATE_READ_URL, headers: fordHeaders(s), body: JSON.stringify({ vin }) });
+    } catch (e) {
+      throw e instanceof NetError ? new FordError("unavailable", `cannot reach Ford: ${e.why}`) : e;
+    }
+    if (r.status === 401) return null;
+    if (r.status !== 200) throw new FordError("unavailable", `Ford answered HTTP ${r.status} for the climate settings`);
+    return profileIn(r.body);
+  }
+
+  private async writeClimate(s: Session, vin: string, changes: Changes, stopped: () => string | null): Promise<Outcome | null> {
+    // Asked here too, so that a change that was stopped doesn't even read the settings.
+    throwIf(stopped());
+    const profile = await this.readClimate(s, vin);
+    if (!profile) return null;
+    const userPreferences = merge(profile, changes);
+    let r: NetResponse;
+    try {
+      // Nothing awaits between this and the request.
+      throwIf(stopped());
+      r = await this.net.send({
+        method: "PUT", url: CLIMATE_WRITE_URL, headers: fordHeaders(s), body: JSON.stringify({ crccStateFlag: "On", userPreferences, vin }),
+      });
+    } catch (e) {
+      if (!(e instanceof NetError)) throw e;
+      return { state: "unknown", why: `the connection failed while sending (${e.why}); the settings may still change` };
+    }
+    if (r.status === 401) return null;
+    // Ford's whole answer is `{"status": 200}`, or nothing.
+    const status = statusIn(r.body) ?? r.status;
+    if (status >= 400 && status < 500) throw new FordError("refused", `Ford refused the change (status ${status})`);
+    if (status >= 500) return { state: "unknown", why: `Ford answered with status ${status}; the settings may still change` };
+    if (status < 200 || status >= 300) throw new FordError("unavailable", `Ford answered with status ${status}; the change was not accepted`);
+    // From here on it is sent, so nothing may lead to sending it again, not even a 401.
+    let problem = "Ford refused the sign-in";
+    try {
+      const after = await this.readClimate(s, vin);
+      if (after) return { state: "sent", why: report(changes, after) };
+    } catch (e) {
+      if (!(e instanceof FordError)) throw e;
+      problem = e.why;
+    }
+    return { state: "sent", why: `Ford accepted the change, but reading the settings again failed (${problem}), so whether they changed isn't known; climate_settings reads them` };
   }
 
   private async openSocket(s: Session, vin: string): Promise<Socket | null> {
@@ -176,12 +245,9 @@ export class FordApi {
     return Math.floor(this.nowMs() / 1000);
   }
 
-  private async attempt(s: Session, vin: string, c: Command, stopped: () => string | null): Promise<Outcome | null> {
+  private async attempt(s: Session, vin: string, c: VehicleCommand, stopped: () => string | null): Promise<Outcome | null> {
     // Nothing awaits between the last of these and the request.
-    const check = (): void => {
-      const why = stopped();
-      if (why !== null) throw new FordError("refused", why);
-    };
+    const check = (): void => throwIf(stopped());
     // Asked here too, so that a command that was stopped doesn't even open a connection.
     check();
     if (c === "horn_and_lights") {
@@ -200,7 +266,7 @@ export class FordApi {
   }
 
   /** Sends the command exactly once. */
-  private async dispatch(s: Session, vin: string, c: Command, socket: Socket | null): Promise<Outcome | null> {
+  private async dispatch(s: Session, vin: string, c: VehicleCommand, socket: Socket | null): Promise<Outcome | null> {
     const base = isCharging(c) ? COMMAND_BETA_URL : COMMAND_URL;
     let r: NetResponse;
     try {
@@ -247,6 +313,25 @@ export class FordApi {
 
 function checkVin(vin: string): void {
   if (!isVin(vin)) throw new FordError("refused", "a VIN is 17 capital letters and digits");
+}
+
+function throwIf(why: string | null): void {
+  if (why !== null) throw new FordError("refused", why);
+}
+
+/** For Ford's own service. The vehicle service takes a different token. */
+const fordHeaders = (s: Session): Record<string, string> => ({
+  "User-Agent": USER_AGENT, "Content-Type": "application/json", "auth-token": s.ford, "Application-Id": s.region.appId,
+});
+
+/** The status that Ford wrote into the body of its answer, if there is one. */
+function statusIn(body: string): number | null {
+  try {
+    const status = get(JSON.parse(body) as Json, "status");
+    return typeof status === "number" ? status : null;
+  } catch {
+    return null;
+  }
 }
 
 function vehicle(entry: Json): Vehicle | null {

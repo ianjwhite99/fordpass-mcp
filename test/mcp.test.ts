@@ -55,7 +55,7 @@ it("a client learns the versions, and lists the tools", async () => {
   expect(body.result._meta[`${P}serverInfo`].name).toBe("fordpass-mcp");
   const list = (await send("tools/list")).body.result;
   expect(list).toMatchObject({ resultType: "complete", ttlMs: 0, cacheScope: "private" });
-  expect(list.tools).toHaveLength(5);
+  expect(list.tools).toHaveLength(6);
 });
 
 it("nobody is told to ask when no command is set to ask", async () => {

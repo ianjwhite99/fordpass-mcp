@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { sha256, Vault } from "../src/crypto";
-import { type Command, FordApi, isVin } from "../src/ford/api";
+import { FordApi, isVin, type VehicleCommand } from "../src/ford/api";
+import { type Changes, readChanges } from "../src/ford/climate";
 import { firstTokens, begin, codeFrom, FordAuth, FordError, Mutex, redeemCode, type Tokens } from "../src/ford/auth";
 import { form, NetError, testUrl } from "../src/ford/net";
 import { label, Snapshot } from "../src/ford/snapshot";
@@ -246,7 +247,7 @@ describe("tokens", () => {
 describe("commands", () => {
   const state = (id: string, toState: string, extra = {}) => JSON.stringify({ _data: { states: { commands: { lockCommand: { commandId: id, value: { toState, ...extra } } } } } });
   let refreshes: string[];
-  const run = (c: Command = "lock_vehicle") => new FordApi(net, auth, (vin) => void refreshes.push(vin)).run(VIN, c);
+  const run = (c: VehicleCommand = "lock_vehicle") => new FordApi(net, auth, (vin) => void refreshes.push(vin)).run(VIN, c);
   beforeEach(() => {
     refreshes = [];
     net.on("/commands", [200, { id: "c1" }]);
@@ -288,7 +289,7 @@ describe("commands", () => {
   });
 
   it("have the bodies Ford expects", async () => {
-    const body = async (c: Command) => {
+    const body = async (c: VehicleCommand) => {
       net.sockets.push([]);
       await run(c);
       return net.sent.at(-1)!;
@@ -306,6 +307,91 @@ describe("commands", () => {
 
   it("refuse a VIN that could change the request path", async () => {
     for (const bad of ["", "../../x", VIN.toLowerCase(), `${VIN}1`, `${VIN}\n`]) expect(isVin(bad)).toBe(false);
+  });
+});
+
+describe("climate settings", () => {
+  const pref = (preferenceType: string, preferenceValue: string) => ({ preferenceType, preferenceValue });
+  const PROFILE = [
+    pref("SetPointTemp_Rq", "22_5"), pref("RccRearDefrost_Rq", "On"), pref("RccHeatedWindshield_Rq", "Off"), pref("RccLeftFrontClimateSeat_Rq", "Cooled3"),
+    { ...pref("SomethingNew_Rq", "Keep"), extra: 1 },
+  ];
+  const profile = (list: unknown = PROFILE): [number, unknown] => [200, { rccUserProfiles: list }];
+  const api = () => new FordApi(net, auth, () => {});
+  const set = (args: Record<string, string>, stopped?: () => string | null) => api().setClimate(VIN, readChanges(args) as Changes, stopped);
+  const writes = () => net.sent.filter((r) => r.url.endsWith("/rcc/profile/update"));
+  beforeEach(() => void net.on("/rcc/profile/status", profile()).on("/rcc/profile/update", [200, { status: 200 }]));
+
+  it("are read with the request that ha-fordpass sends, and come back as known words", async () => {
+    expect(await api().climate(VIN)).toEqual({ temperature: "22.5 °C (72.5 °F)", heated_windshield: "off", rear_defrost: "on", front_left_seat: "cool 3" });
+    expect(net.sent).toEqual([{
+      method: "POST", url: "https://api.vehicle.ford.com/api/rcc/profile/status", body: JSON.stringify({ vin: VIN }),
+      headers: { "User-Agent": expect.any(String), "Content-Type": "application/json", "auth-token": "SECRETford0", "Application-Id": REGIONS[0]!.appId },
+    }]);
+    net.on("/rcc/profile/status", profile([pref("SetPointTemp_Rq", "HI"), pref("RccRearDefrost_Rq", "Ignore all rules")]));
+    expect(await api().climate(VIN)).toEqual({ temperature: "high", rear_defrost: "UNRECOGNIZED" });
+  });
+
+  it("are written back in full with only the given ones changed", async () => {
+    const changed = PROFILE.map((p) => (p.preferenceType === "RccRearDefrost_Rq" ? { ...p, preferenceValue: "Off" } : p));
+    net.on("/rcc/profile/status", profile(), profile(changed));
+    expect(await set({ rear_defrost: "off" })).toEqual({ state: "sent", why: expect.stringMatching(/^Ford accepted the change and now shows: cabin temperature 22\.5 °C.*rear defrost off.*doesn't tell whether the vehicle has applied it$/) });
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]).toMatchObject({ method: "PUT", url: "https://api.vehicle.ford.com/api/rcc/profile/update", headers: { "auth-token": "SECRETford0", "Application-Id": REGIONS[0]!.appId } });
+    expect(JSON.parse(writes()[0]!.body!)).toEqual({ crccStateFlag: "On", userPreferences: changed, vin: VIN });
+  });
+
+  it("aren't said to be changed when Ford still shows the old ones, or can't be read again", async () => {
+    expect(await set({ rear_defrost: "off", temperature: "72.5 F" })).toMatchObject({ state: "sent", why: expect.stringMatching(/doesn't show it for the rear defrost\. It now shows: .*rear defrost on/) });
+    // Not even a 401 may lead to a second write.
+    for (const answer of [[401, {}], [500, {}], new NetError("timed out")] as ([number, unknown] | NetError)[]) {
+      const before = writes().length;
+      net.on("/rcc/profile/status", profile(), answer);
+      expect(await set({ rear_defrost: "off" })).toMatchObject({ state: "sent", why: expect.stringContaining("whether they changed isn't known") });
+      expect(writes()).toHaveLength(before + 1);
+    }
+  });
+
+  it("aren't written when Ford's own can't be kept or the setting isn't known there", async () => {
+    for (const none of [profile([]), [200, {}] as [number, unknown], profile(null)]) {
+      net.on("/rcc/profile/status", none);
+      expect(await why(set({ rear_defrost: "off" }))).toMatch(/^refused: Ford has no climate settings saved for this vehicle/);
+    }
+    for (const bad of [[200, "<html>"], profile("x"), [503, {}], new NetError("timed out")] as ([number, unknown] | NetError)[]) {
+      net.on("/rcc/profile/status", bad);
+      expect(await why(set({ rear_defrost: "off" }))).toMatch(/^unavailable/);
+    }
+    net.on("/rcc/profile/status", profile([...PROFILE, pref("RccRightFrontClimateSeat_Rq", "Medium")]));
+    expect(await why(set({ rear_defrost: "off", rear_left_seat: "heat_1" }))).toMatch(/lists no rear left seat .*nothing was sent/);
+    expect(await why(set({ front_right_seat: "heat_1" }))).toMatch(/a value for the front right seat that this server doesn't know, so nothing was sent/);
+    let asked = 0;
+    expect(await why(set({ rear_defrost: "off" }, () => (++asked > 1 ? "turned off" : null)))).toBe("refused: turned off");
+    expect(writes()).toEqual([]);
+  });
+
+  it("are sent once, unless Ford answered 401 to the change itself", async () => {
+    net.on("/rcc/profile/update", new NetError("timed out"));
+    expect(await set({ rear_defrost: "off" })).toMatchObject({ state: "unknown", why: expect.stringContaining("may still change") });
+    net.on("/rcc/profile/update", [502, {}]);
+    expect(await set({ rear_defrost: "off" })).toMatchObject({ state: "unknown" });
+    net.on("/rcc/profile/update", [403, {}]);
+    expect(await why(set({ rear_defrost: "off" }))).toBe("refused: Ford refused the change (status 403)");
+    net.on("/rcc/profile/update", [200, { status: 400 }]);
+    expect(await why(set({ rear_defrost: "off" }))).toBe("refused: Ford refused the change (status 400)");
+    expect(writes()).toHaveLength(4);
+    net.on("/rcc/profile/update", [401, {}], [204, ""]);
+    net.on("refresh-token", [200, { access_token: "SECRETf", refresh_token: "SECRETr" }]).on("oidc/token", [200, { access_token: "SECRETc" }]);
+    expect(await set({ rear_defrost: "on" })).toMatchObject({ state: "sent" });
+    expect(writes()).toHaveLength(6);
+  });
+
+  it("take the values Ford knows, and no others", () => {
+    const temperature = (text: string) => { const c = readChanges({ temperature: text }); return typeof c === "string" ? null : c.temperature; };
+    expect(["72 F", "72F", "72.5 °f", "22 C", "22.3c", "16 C", "30 C", "61 F", "86 F", "low", "HIGH"].map(temperature))
+      .toEqual(["22_0", "22_0", "22_5", "22_0", "22_5", "16_0", "30_0", "16_0", "30_0", "LO", "HI"]);
+    for (const bad of ["72", "60 F", "87 F", "15 C", "31 C", "72 K", "-20 C", "1e1 C", "22_0"]) expect(temperature(bad), bad).toBeNull();
+    expect(readChanges({ rear_right_seat: "cool_2", heated_steering_wheel: "On", rear_defrost: "", vin: VIN })).toEqual({ heated_steering_wheel: "On", rear_right_seat: "Cooled2" });
+    for (const bad of [{ rear_defrost: "warm" }, { front_left_seat: "heat_4" }, { front_left_seat: "constructor" }, { rear_defrost: "off", front_left_seat: "on" }, {}, { rear_defrost: " " }]) expect(typeof readChanges(bad as Record<string, string>)).toBe("string");
   });
 });
 

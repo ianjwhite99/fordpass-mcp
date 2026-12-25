@@ -24,6 +24,13 @@ export class MockFord {
   owners = new Map(); // code or token -> person
   live = { idp: new Set(), ford: new Set(), refresh: new Set(), auto: new Set() };
   sockets = new Set();
+  climateWrites = []; // the profiles Ford accepted
+  climateStuck = false; // accept a change of the climate settings without saving it
+  climate = new Map(Object.values(PEOPLE).map(({ vin }) => [vin, [
+    ["RccHeatedWindshield_Rq", "Off"], ["RccRearDefrost_Rq", "On"], ["RccHeatedSteeringWheel_Rq", "On"], ["RccLeftFrontClimateSeat_Rq", "Heated2"],
+    ["RccLeftRearClimateSeat_Rq", "Off"], ["RccRightFrontClimateSeat_Rq", "Cooled1"], ["RccRightRearClimateSeat_Rq", "Off"], ["SetPointTemp_Rq", "22_0"],
+    ["SomethingNew_Rq", "Keep"],
+  ].map(([preferenceType, preferenceValue]) => ({ preferenceType, preferenceValue }))])); // VIN -> settings
 
   token(kind, person) {
     const t = `SECRET-${kind}-${this.secrets.size + 1}`;
@@ -131,6 +138,22 @@ export class MockFord {
       if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
       const { vin, nickname } = PEOPLE[this.owners.get(req.headers["auth-token"])];
       return [207, [{ vin, nickname: this.injected ?? nickname, profile: { model: this.injected ?? "F-150 Lightning", year: "2022" } }]];
+    }
+    // As in ha-fordpass `fordpass_bridge.py`: a POST reads, and a PUT replaces the whole list.
+    if (host === "api.vehicle.ford.com" && path.startsWith("api/rcc/profile/")) {
+      if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
+      this.expect(req.headers["application-id"], "no Application-Id");
+      const { vin, ...change } = JSON.parse(body);
+      this.checkOwner(req.headers["auth-token"], vin);
+      if (req.method === "POST" && path.endsWith("/status")) {
+        return [200, { rccUserProfiles: this.climate.get(vin).map((p) => ({ ...p, preferenceValue: this.injected ?? p.preferenceValue })) }];
+      }
+      if (req.method === "PUT" && path.endsWith("/update")) {
+        this.expect(Object.keys(change).sort().join() === "crccStateFlag,userPreferences" && change.crccStateFlag === "On", "a climate change of the wrong form");
+        this.climateWrites.push(change.userPreferences);
+        if (!this.climateStuck) this.climate.set(vin, change.userPreferences);
+        return [200, { status: 200 }];
+      }
     }
     if (host === "api.autonomic.ai" && path.endsWith("/commands")) {
       if (!this.live.auto.has(bearer)) return [401, {}];

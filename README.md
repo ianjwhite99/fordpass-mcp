@@ -13,10 +13,12 @@ This is an [MCP](https://modelcontextprotocol.io) server that you can also host 
 |---|---|
 | `list_vehicles` | Lists the vehicles on the account |
 | `vehicle_status` | Reads the latest reported state: locks, doors, fuel or battery, range, tires, position |
+| `climate_settings` | Reads the settings Ford has saved for remote climate control: cabin temperature, heated windshield, rear defrost, heated steering wheel, seats |
 | `sign_in_status` | Tells whether Ford is connected |
 | `command_status` | Tells what became of a slow command |
 | `lock_vehicle`, `unlock_vehicle` | Locks and unlocks the doors |
 | `remote_start`, `cancel_remote_start` | Starts and stops the engine or climate |
+| `set_climate_settings` | Changes one or more of those climate settings and keeps the others. [What Ford confirms](docs/how-it-works.md#climate-settings) |
 | `horn_and_lights` | Sounds the horn and flashes the lights for about 3 seconds |
 | `refresh_vehicle` | Wakes the vehicle for fresh data |
 | `charge_start`, `charge_pause`, `charge_cancel` | Controls charging on electric vehicles |
@@ -176,6 +178,8 @@ Then check what the agent will be able to do, and select **Connect**.
 ### 3. Turn off what you don't want
 
 Every command is allowed at first, unlocking and starting included. Open [the server's site](https://fordpass.ianwhite.workers.dev), find **Permissions**, choose **Off** for a command and select **Save permissions**. To do this before an agent connects, sign in on the site first.
+
+A command that is added to the server later starts as **Off** in accounts that exist already. That applies to `set_climate_settings`: choose **Allow** or **Ask me** to use it.
 
 ### 4. Try it
 

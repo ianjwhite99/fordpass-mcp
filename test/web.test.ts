@@ -187,7 +187,7 @@ it("Ford is the only way in, and a new account has every command allowed", async
   mockFord("1FTFW1ED5NFA00001");
   const browser = await join();
   const home = (await browser.get("/")).text;
-  expect(home.match(/value="allow" checked/g)).toHaveLength(9);
+  expect(home.match(/value="allow" checked/g)).toHaveLength(10);
   expect(home).not.toMatch(/value="(ask|off)" checked/);
   for (const path of ["/admin", "/admin/login", "/login", "/join"]) expect((await new Browser(ORIGIN).get(path)).status).toBe(404);
   for (const path of ["/login", "/join", "/new-key"]) expect((await browser.post(path, { key: "x" })).status).toBe(403);

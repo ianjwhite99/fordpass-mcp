@@ -308,10 +308,60 @@ it("a code needs the vehicle it was given for, named again", async () => {
   expect(await confirm(code)).toMatch(/^Done/);
 });
 
+/** Ford's copy of the climate settings, which a change replaces. */
+function fordClimate(): Record<string, string> {
+  const saved: Record<string, string> = { SetPointTemp_Rq: "22_0", RccRearDefrost_Rq: "On", RccHeatedWindshield_Rq: "Off" };
+  vi.mocked(FetchNet.prototype.send).mockImplementation(async (r) => {
+    if (!r.url.includes("/rcc/")) return net.send(r);
+    net.sent.push(r);
+    const prefs = Object.entries(saved).map(([preferenceType, preferenceValue]) => ({ preferenceType, preferenceValue }));
+    // Slow enough that two changes would both read before either writes, if nothing kept them apart.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    if (r.method === "PUT") for (const p of JSON.parse(r.body!).userPreferences) saved[p.preferenceType] = p.preferenceValue;
+    return { status: 200, body: JSON.stringify(r.method === "PUT" ? { status: 200 } : { rccUserProfiles: prefs }) };
+  });
+  return saved;
+}
+
+it("a yes counts only for the climate settings that the question named", async () => {
+  const saved = fordClimate();
+  const tool = "set_climate_settings";
+  await user.setCommands(session, { [tool]: "ask" });
+  const code = await askInChat(tool, { temperature: "70 F" });
+  for (const other of [{ temperature: "80 F" }, { temperature: "70 F", rear_defrost: "off" }]) expect(await confirm(code, tool, { vin: VIN, ...other } as Record<string, string>)).toMatch(/doesn't belong.*and the settings that came with it/);
+  expect(await confirm(code, tool, { vin: VIN })).toMatch(/at least one setting to change, so nothing was sent/);
+  expect(net.count("/rcc/")).toBe(0);
+  expect(await confirm(code, tool, { vin: VIN, temperature: "70 F" })).toMatch(/^Ford accepted the change and now shows/);
+  expect(saved).toEqual({ SetPointTemp_Rq: "21_0", RccRearDefrost_Rq: "On", RccHeatedWindshield_Rq: "Off" });
+
+  const asked = await user.agentCall(agent, tool, { rear_defrost: "off" }, true);
+  if (!asked || !("question" in asked)) throw new Error("no question");
+  expect(asked.question).toBe(`Change the climate settings: rear defrost off? Vehicle: Truck, VIN ${VIN}. Decline if you didn't ask for this.`);
+  for (const other of [{}, { rear_defrost: "on" }, { rear_defrost: "off", temperature: "80 F" }]) expect(await answer(asked.id, "yes", tool, other as Record<string, string>)).toMatch(/doesn't belong/);
+  expect(saved["RccRearDefrost_Rq"]).toBe("On");
+  expect(await answer(asked.id, "yes", tool, { rear_defrost: "off" })).toMatch(/^Ford accepted/);
+  expect(saved).toEqual({ SetPointTemp_Rq: "21_0", RccRearDefrost_Rq: "Off", RccHeatedWindshield_Rq: "Off" });
+  expect(await history()).toEqual([[tool, "sent", "popup"], [tool, "sent", "chat"]]);
+});
+
+it("two changes of the climate settings at the same time both last, and off refuses them", async () => {
+  const saved = fordClimate();
+  await user.setCommands(session, { set_climate_settings: "allow" });
+  await use("list_vehicles");
+  await Promise.all([use("set_climate_settings", { rear_defrost: "off" }), use("set_climate_settings", { heated_windshield: "on" })]);
+  expect(saved).toEqual({ SetPointTemp_Rq: "22_0", RccRearDefrost_Rq: "Off", RccHeatedWindshield_Rq: "On" });
+  expect(JSON.parse((await use("climate_settings")).text)).toEqual({ vin: VIN, saved_at_ford: { temperature: "22 °C (71.6 °F)", heated_windshield: "on", rear_defrost: "off" } });
+  await user.setCommands(session, {});
+  const before = net.count("/rcc/");
+  expect(await use("set_climate_settings", { rear_defrost: "on" })).toMatchObject({ isError: true, text: expect.stringMatching(/turned off, so nothing was sent/) });
+  expect(net.count("/rcc/")).toBe(before);
+});
+
 it("an account from before popups were remembered keeps its agents and history", async () => {
   const code = await askInChat();
   state.storage.sql.exec("ALTER TABLE agents DROP COLUMN popup");
   state.storage.sql.exec("ALTER TABLE requests DROP COLUMN approval");
+  state.storage.sql.exec("ALTER TABLE requests DROP COLUMN changes");
   for (let i = 0; i < 2; i++) user = new User(state as unknown as DurableObjectState, env);
   expect(await history()).toEqual([["lock_vehicle", "waiting_in_chat", ""]]);
   net.sockets.push([done("lock")]);
@@ -341,7 +391,7 @@ it("a new account sends every command without a question, with nothing set up", 
   const id = await fresh.addAgent(signedIn.secret, "client", "Agent", "localhost", true);
   expect(await modesOf(fresh, signedIn.secret)).toEqual(["allow"]);
   const tools = (await fresh.agentTools(id.id))!.filter((t) => !t.readOnly);
-  expect(tools).toHaveLength(9);
+  expect(tools).toHaveLength(10);
   expect(tools.filter((t) => t.asks)).toEqual([]);
   await locksUnasked(fresh, id);
 });

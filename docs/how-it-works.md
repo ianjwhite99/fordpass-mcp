@@ -6,7 +6,7 @@ What the server does to keep vehicles and accounts safe, and what it can't do.
 
 A command passes two gates:
 
-1. **The agent's app.** Its own permission setting for each tool decides whether it asks you. The server only gives hints: `destructiveHint` for `unlock_vehicle` and `remote_start`, and `readOnlyHint` for the tools that only read. If the app doesn't ask, such as in an auto mode, nothing else does by default.
+1. **The agent's app.** Its own permission setting for each tool decides whether it asks you. The server only gives hints: `destructiveHint` for `unlock_vehicle`, `remote_start` and `set_guard_mode`, and `readOnlyHint` for the tools that only read. If the app doesn't ask, such as in an auto mode, nothing else does by default.
 2. **Your choice on the server.** **Allow** adds nothing, **Ask me** adds a question, and **Off** refuses the command. It applies to every agent you connect.
 
 Turning a command off or disconnecting an agent or Ford takes effect at once. It also stops a command that was started but not yet sent, and declines the ones that still wait for an answer. A command that has reached Ford can't be called back.
@@ -48,6 +48,92 @@ None of this has been tried with a real vehicle. The requests come from these fi
 
 The two disagree about seats: pyfordpass writes `Low`, `Medium` and `High`, and has no cooling. This server uses ha-fordpass's `Heated1` to `Heated3` and `Cooled1` to `Cooled3`.
 
+## Vehicle health
+
+`vehicle_health` reads what the vehicle last reported about its condition: oil life, the temperatures of the engine oil, the coolant and the air outside, diesel exhaust fluid, the diesel filter and its soot level, the 12 V battery, tire statuses and warning indicators. It doesn't wake the vehicle.
+
+- **Missing isn't zero.** Only what the vehicle reports is shown. A reading that isn't there is unknown, not fine.
+- **Most indicators have no fixed name.** No confirmed list of Ford's names is known. The three about diesel have fixed names. Any other that is on is shown under Ford's own name, as untrusted text.
+- **The range left on diesel exhaust fluid is taken to be in kilometers.** The source gives no unit.
+
+None of this has been tried with a real vehicle. The names of the readings come from ha-fordpass:
+
+| What | Source |
+|---|---|
+| Oil life, oil and coolant temperature, filter status, fluid level | `const_tags.py`: [`OIL`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_tags.py#L319), [`COOLANT_TEMP`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_tags.py#L416), [`ENGINE_OIL_TEMP`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_tags.py#L421), [`DIESEL_SYSTEM_STATUS`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_tags.py#L382), [`EXHAUST_FLUID_LEVEL`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_tags.py#L385) |
+| Outside temperature, soot level, fluid range, the three diesel indicators | `fordpass_handler.py`: [`get_outside_temp_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1422), [`get_diesel_system_status_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1306), [`get_exhaust_fluid_level_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1328) |
+| Other indicators, 12 V battery, tire statuses | `fordpass_handler.py`: [`get_indicators_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1377), [`get_battery_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L251), [`get_tire_pressure_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L278) |
+
+## Newer commands
+
+`zone_lighting`, `set_charging_settings`, `trailer_light_check`, `refresh_pro_power` and `set_guard_mode` are first checked against the vehicle's entry in Ford's vehicle list. If Ford doesn't list what the command needs as available, nothing is sent.
+
+| Command | What Ford has to list |
+|---|---|
+| `zone_lighting` | `zoneLighting`, and a `numberOfLightingZones` above 0 |
+| `trailer_light_check` | `trailerLightCheck` |
+| `refresh_pro_power` | `proPowerOnBoard` |
+| `set_guard_mode` | `guardMode` |
+| `set_charging_settings` | `engineType` `BEV` or `PHEV` |
+
+ha-fordpass checks the same names in `__init__.py`: [`_check_if_veh_capability_supported`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/__init__.py#L1003), [`supportPureEvOrPluginEv`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/__init__.py#L876).
+
+## Horn and zone lighting
+
+`horn_and_lights` takes `seconds`: 1, 3 or 5, and 3 if it is left out. It isn't a new command, so it keeps the choice you made for it.
+
+`zone_lighting` takes `zone`: `all`, `front`, `rear`, `driver`, `passenger` or `off`.
+
+- **Turning on takes two requests.** ha-fordpass sends the first only if it knows that the lights are off. This server always sends it, because it often can't know. It turns the lights on, waits 5 seconds, then chooses the zone. If the second request fails, it says that the lights may be on without the zone you chose.
+- **Nothing confirms that the vehicle did it.** Ford's answer only says that it took the request. `vehicle_status` shows `zone_lights` when Ford reports them.
+- **The two projects disagree about the address.** ha-fordpass uses `api.vehicle.ford.com` and says that version 6.27.0 of the FordPass app does too. pyfordpass uses other paths on `api.mps.ford.com`. This server follows ha-fordpass.
+
+None of this has been tried with a real vehicle.
+
+| What | Source |
+|---|---|
+| Horn and lights | ha-fordpass: [`honk_and_light`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3261), [`HONK_AND_FLASH`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_shared.py#L70). pyfordpass: [`honk_and_flash`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L2127) |
+| Zone lighting | ha-fordpass: [`set_zone_lighting`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3107), [`__request_command`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3443), [`ZONE_LIGHTS_OPTIONS`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_shared.py#L67) |
+| Which zone is on | ha-fordpass: [`get_zone_lighting_state`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1157) |
+| The other paths | pyfordpass: [`turn_zone_lights_on`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L2342), [`set_zone_lights_mode`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L2392) |
+
+## Charging settings
+
+`set_charging_settings` takes `charge_limit` (50, 60, 70, 80, 85, 90, 95 or 100 %), `current_amps` (a whole number from 5 to 48), or both.
+
+- **Only for electric and plug-in hybrid vehicles.** It is also refused for a setting that the vehicle doesn't report now. `vehicle_status` shows the current values under `ev`.
+- **The limit sets three values.** The limits for AC and DC charging and the reserve all get the same value, as in ha-fordpass. A reserve that you set separately is overwritten. pyfordpass does this only below 80 %.
+- **Limits per location stay.** Those that the FordPass app saves for a place, such as your home, are a separate thing.
+- **The vehicle confirms the change**, as it does for locking.
+
+None of this has been tried with a real vehicle.
+
+| What | Source |
+|---|---|
+| The command | ha-fordpass: [`set_charge_settings`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3148). pyfordpass: [`update_charge_settings`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L825), [`_apply_charge_soc_rule`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L105) |
+| The values it takes | ha-fordpass: [`ELVEH_TARGET_CHARGE_OPTIONS`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_shared.py#L55), [`GLOBAL_AC_CURRENT_LIMIT`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/const_tags.py#L1610) |
+| The current values | ha-fordpass: [`get_global_target_soc_state`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1632), [`get_global_ac_current_limit_state`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1602) |
+
+## Trailer lights, Pro Power and guard mode
+
+**These are unverified.** The requests exist in ha-fordpass, but there is reason to doubt that they work. None has been tried with a real vehicle.
+
+- **`trailer_light_check`** takes `action`: `start` or `stop`. The author of ha-fordpass says that it doesn't work for them.
+- **`refresh_pro_power`** asks the vehicle once for fresh Pro Power Onboard data, which `vehicle_status` then shows under `pro_power`. It doesn't switch outlets. The author says the same about it. The projects also name the command differently: `updatePTTBStatusCommand` in ha-fordpass, which this server uses, and `ppoRefresh` in pyfordpass.
+- **`guard_mode_status`** and **`set_guard_mode`** (`state`: `on` or `off`) read and change guard mode. ha-fordpass no longer reads the status regularly, and notes that turning it off was answered with an enrollment still in progress. ha-fordpass sends them to `api.vehicle.ford.com`, as this server does, and pyfordpass to `api.mps.ford.com`. The server reports success only if the `returnCode` in Ford's answer is 200. `set_guard_mode` is marked as sensitive, because turning it off can remove a protection.
+
+| What | Source |
+|---|---|
+| Trailer light check | ha-fordpass: [`trailer_light_check_enable`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3399), [`trailer_light_check_disable`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3406). pyfordpass: [`start_trailer_light_check`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L1901) |
+| Pro Power refresh | ha-fordpass: [`ppo_refresh`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3416). pyfordpass: [`ppo_refresh`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L2045) |
+| Pro Power data | ha-fordpass: [`get_pttb_state`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1209), [`get_pttb_fault_status_attrs`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_handler.py#L1227) |
+| Guard mode | ha-fordpass: [`get_guard_mode`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3224), [`set_guard_mode`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3230), [`del_guard_mode`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3234), and [`_update_others`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L1643) for the reading that is switched off. pyfordpass: [`get_guard_mode`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L2219) |
+
+**Not built:**
+
+- **Switching Pro Power outlets on or off.** Neither project has a request for it.
+- **Refreshing Pro Power data continuously.** Both have it, but disagree whether the interval is in seconds (ha-fordpass, [`ppo_refresh_continuous`](https://github.com/marq24/ha-fordpass/blob/03b00325f7601114abbf167cb6d3351da3619f7a/custom_components/fordpass/fordpass_bridge.py#L3423)) or minutes (pyfordpass, [`ppo_refresh_continuous`](https://github.com/Tatsh/pyfordpass/blob/c032544347390d8ec5dbf6e91858d8c7566b8d57/fordpass/sansio.py#L2064)). It would also keep waking the vehicle.
+
 ## Which apps can connect
 
 An app registers itself, either with a published ID (Client ID Metadata Document) or through dynamic client registration. It has to use the authorization code flow with PKCE (S256). The answer can go to:
@@ -79,7 +165,7 @@ People who share a FordPass account share the account here. Anyone who can sign 
 | Data | How |
 |---|---|
 | Ford's tokens | Encrypted with AES-256-GCM, with a key that whoever runs the server doesn't have. See [below](#who-can-open-fords-tokens) |
-| Vehicle names and VINs, connected agents, the last 50 commands, with the climate settings they asked for and what Ford showed then | In the user's own Durable Object, not encrypted by this server |
+| Vehicle names and VINs, connected agents, the last 50 commands, with the options they asked for, such as a zone or a charge limit, and for climate settings what Ford showed then | In the user's own Durable Object, not encrypted by this server |
 | Vehicle status, including location | Not stored |
 | Your Ford password | Never reaches the server |
 
@@ -107,7 +193,7 @@ They protect Ford accounts from being locked, the vehicle's 12 V battery, and th
 |---|---|
 | Reading vehicle data | 30 an hour per user |
 | Commands | 20 an hour per user, 5 waiting for an answer at a time |
-| `refresh_vehicle` | 24 a day per vehicle |
+| `refresh_vehicle` and `refresh_pro_power` together | 24 a day per vehicle |
 | Ford sign-ins | 20 an hour and 50 a day per network, 300 a day in total, 10 an hour per Ford account |
 | New agent registrations | 20 an hour and 50 a day per network, 200 a day in total |
 | Pages that ask whether to connect an agent | 20 an hour and 40 a day per user, 200 a day in total |

@@ -357,6 +357,49 @@ it("two changes of the climate settings at the same time both last, and off refu
   expect(net.count("/rcc/")).toBe(before);
 });
 
+it("commands that are newer than an account start off in it, and a new account allows them", async () => {
+  const newer = ["zone_lighting", "set_charging_settings", "trailer_light_check", "refresh_pro_power", "set_guard_mode"];
+  // As an account that allowed everything there was before them is stored.
+  const { commands } = await user.account(session);
+  const older = Object.keys(commands).filter((name) => !newer.includes(name));
+  state.storage.sql.exec("UPDATE account SET commands = ?", JSON.stringify(Object.fromEntries(older.map((name) => [name, "allow"]))));
+  const args: Record<string, Record<string, string>> = { zone_lighting: { zone: "all" }, set_charging_settings: { charge_limit: "80" }, trailer_light_check: { action: "start" }, set_guard_mode: { state: "off" } };
+  const offered = (await user.agentTools(agent.id))!.map((t) => t.name);
+  for (const name of newer) {
+    expect(offered).not.toContain(name);
+    expect(await use(name, args[name])).toMatchObject({ isError: true, text: expect.stringMatching(/turned off, so nothing was sent/) });
+  }
+  expect(offered).toEqual(expect.arrayContaining([...older, "vehicle_health", "guard_mode_status"]));
+  const bob = new User(fakeState("bob") as unknown as DurableObjectState, env);
+  const signedIn = await bob.signIn("usa", "SECRETidp");
+  if ("problem" in signedIn) throw new Error(signedIn.problem);
+  expect((await bob.account(signedIn.secret)).commands).toMatchObject(Object.fromEntries(newer.map((name) => [name, "allow"])));
+  await settle();
+  expect(net.count("/commands") + net.count("zonelighting") + net.count("/gmfi/")).toBe(0);
+});
+
+it("a yes counts only for the length of the horn that the question named", async () => {
+  await user.setCommands(session, { horn_and_lights: "ask" });
+  const code = await askInChat("horn_and_lights", { seconds: "1" });
+  for (const other of [{}, { seconds: "5" }] as Record<string, string>[]) expect(await confirm(code, "horn_and_lights", { vin: VIN, ...other })).toMatch(/doesn't belong.*and the settings that came with it/);
+  expect(net.count("/commands")).toBe(0);
+  expect(await confirm(code, "horn_and_lights", { vin: VIN, seconds: "1" })).toMatch(/^Sent/);
+  expect(JSON.parse(net.sent.at(-1)!.body!).properties).toEqual({ duration: 1 });
+  expect(await user.agentCall(agent, "horn_and_lights", {}, true)).toMatchObject({ question: expect.stringMatching(/^Sound the horn and flash the lights: 3 s\? Vehicle: Truck/) });
+});
+
+it("refreshing Pro Power counts as one of the 24 refreshes a day", async () => {
+  net.on("/garage", [207, [{ vin: VIN, profile: {}, capabilities: { proPowerOnBoard: "Display" } }]]);
+  await user.setCommands(session, { refresh_pro_power: "allow" });
+  for (let i = 0; i < 24; i++) {
+    net.sockets.push([done("updatePTTBStatusCommand")]);
+    expect((await use("refresh_pro_power")).text).toMatch(/^Done/);
+    later(300);
+  }
+  expect((await use("refresh_pro_power")).text).toMatch(/already refreshed 24 times/);
+  expect(net.count("/commands")).toBe(24);
+});
+
 it("an account from before popups were remembered keeps its agents and history", async () => {
   const code = await askInChat();
   state.storage.sql.exec("ALTER TABLE agents DROP COLUMN popup");
@@ -391,7 +434,7 @@ it("a new account sends every command without a question, with nothing set up", 
   const id = await fresh.addAgent(signedIn.secret, "client", "Agent", "localhost", true);
   expect(await modesOf(fresh, signedIn.secret)).toEqual(["allow"]);
   const tools = (await fresh.agentTools(id.id))!.filter((t) => !t.readOnly);
-  expect(tools).toHaveLength(10);
+  expect(tools).toHaveLength(15);
   expect(tools.filter((t) => t.asks)).toEqual([]);
   await locksUnasked(fresh, id);
 });

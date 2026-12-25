@@ -6,7 +6,8 @@
  * 03b00325f7601114abbf167cb6d3351da3619f7a, `req_remote_climate` and `__request_command`, and from `set_rcc_int` in
  * `fordpass_handler.py`. `sansio.py` in Tatsh/pyfordpass builds the same two requests. Zone lighting, the charging
  * settings, Pro Power and guard mode are from the same commit of ha-fordpass, which has its pull request 317 for Pro
- * Power. The trailer light check is from the description of its pull request 321: the code there still has the old request.
+ * Power. The trailer light check is from the description of its pull request 321: the code there still has the old
+ * request. Older projects use the same path and methods at Ford's old address.
  */
 import { type FordAuth, FordError, type Session, USER_AGENT } from "./auth";
 import { type Changes, climateJson, merge, type Profile, profileIn, report } from "./climate";

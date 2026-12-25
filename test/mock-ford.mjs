@@ -238,7 +238,7 @@ export class MockFord {
       customMetrics: { "x:custom:global-ac-target-soc": { value: 80 }, "x:custom:global-ac-current-limit": { value: 32 } },
     } } }));
     ws.send(JSON.stringify({ _data: { events: { customEvents: {
-      "pttb-update-status-event": { updateTime, oemData: { fault_status: { stringValue: word("Ok") }, outlet_a_usage_status: { longValue: 120 } } },
+      "pttb-update-status-event": { updateTime, oemData: { fault_status: { stringValue: word("Ok") }, outlet_a_usage_status: { longValue: 120 }, hardware_config: { stringValue: word("Dual_2400WAnd7200W") } } },
       "pttb-power-mode-change-event": { updateTime, oemData: { current_power_mode: { stringValue: word("On") }, zone_2_active_power_status: { stringValue: "On" } } },
     } } } }));
     ws.send(JSON.stringify({ _data: { metrics: { xevBatteryStateOfCharge: { updateTime, value: 82 } } } }));

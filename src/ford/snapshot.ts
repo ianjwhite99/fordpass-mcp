@@ -33,6 +33,8 @@ const POWER_TYPES = ["AC_BASIC", "AC_SMART", "DC_FAST", "DC_COMBO", "NONE", "UNK
 const DIESEL_FILTER_STATES = ["NORMAL_OPERATION", "CLEANING_IN_PROGRESS", "AT_LIMIT", "OVER_LIMIT", "OVERLOADED", "UNKNOWN", "INVALID"];
 /** Owners saw `OK`, `DCACBOVERCURRENT` (the bed outlets were overloaded), `HIGH`, `LOW` and `OFF`: docs/how-it-works.md has the sources. */
 const PRO_POWER_STATES = ["OK", "DCACBOVERCURRENT", "HIGH", "LOW", "ON", "OFF", "NONE", "NO_FAULT", "FAULT", "UNKNOWN", "INVALID"];
+/** An F-150 Lightning reported `Dual_2400WAnd7200W`. */
+const PRO_POWER_HARDWARE = ["DUAL_2400WAND7200W", "UNKNOWN", "INVALID"];
 
 /** The warnings whose Ford name is known, so that they can be named outside `untrusted_text`. */
 const WARNINGS = new Map([
@@ -41,8 +43,8 @@ const WARNINGS = new Map([
   ["dieselExhaustOverTemp", "diesel_exhaust_over_temp"],
 ]);
 
-/** Ford's custom events for the work lights and for Pro Power Onboard. */
-const ZONE_LIGHT_EVENT = "pttb-power-mode-change-event";
+/** Ford's custom events. The first one is about the work lights or about Pro Power, and doesn't say which. */
+const POWER_MODE_EVENT = "pttb-power-mode-change-event";
 const PRO_POWER_EVENT = "pttb-update-status-event";
 
 /** Doors, windows and wheels. */
@@ -296,14 +298,14 @@ export class Snapshot {
   /**
    * Which work lights are on. Ford reports them only in an event, zone by zone, and leaves out zones.
    * Undefined when the zones don't add up to one of the choices, because a guess would look like a fact.
+   * Never "off": the same event says `Off` when Pro Power's generator mode ends, whatever the lights do.
    */
   private zoneLights(): string | undefined {
-    const mode = textIn(this.oem(ZONE_LIGHT_EVENT, "current_power_mode"), "stringValue").toUpperCase();
-    if (mode === "OFF") return "off";
+    const mode = textIn(this.oem(POWER_MODE_EVENT, "current_power_mode"), "stringValue").toUpperCase();
     if (mode !== "ON") return undefined;
     const zones: boolean[] = [];
     for (const n of [1, 2, 3, 4]) {
-      const zone = this.oem(ZONE_LIGHT_EVENT, `zone_${n}_active_power_status`);
+      const zone = this.oem(POWER_MODE_EVENT, `zone_${n}_active_power_status`);
       const word = textIn(zone, "stringValue").toUpperCase();
       if (word !== "ON" && word !== "OFF" && get(zone, "stringValue") !== undefined) return undefined;
       zones.push(word === "ON");
@@ -314,6 +316,19 @@ export class Snapshot {
     return on.length === 1 ? on[0] : undefined;
   }
 
+  /**
+   * The latest change of Pro Power's mode, which Ford sends without a refresh. `On` is left out, because that is what
+   * the event says about the lights: the modes that owners saw are `High`, `Low` and `Off`.
+   * An `Off` can still be about the lights.
+   */
+  private proPowerModeChange(): Group {
+    const word = get(this.oem(POWER_MODE_EVENT, "current_power_mode"), "stringValue");
+    const mode = typeof word === "string" ? known(word, PRO_POWER_STATES) : "ON";
+    if (mode === "ON") return {};
+    const at = secondsIn(this.events.get(POWER_MODE_EVENT), "updateTime");
+    return group({ updated_at: at === null ? undefined : isoTime(at), mode });
+  }
+
   private proPower(): Group {
     const state = (key: string): Json | undefined => {
       const entry = this.oem(PRO_POWER_EVENT, key);
@@ -321,18 +336,23 @@ export class Snapshot {
       return typeof v === "string" ? known(v, PRO_POWER_STATES) : finite(v);
     };
     // A 64-bit number may come as a string of digits, because JSON can't hold all of them.
-    const watts = (key: string): number | undefined => {
+    const amount = (key: string): number | undefined => {
       const v = get(this.oem(PRO_POWER_EVENT, key), "longValue");
       return typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v) : finite(v);
     };
+    const hardware = get(this.oem(PRO_POWER_EVENT, "hardware_config"), "stringValue");
     const readings = group({
       fault_status: state("fault_status"),
       mode: state("current_power_mode"),
       bed_status: state("bed_power_status"),
       frunk_status: state("frunk_power_status"),
-      outlet_a_w: watts("outlet_a_usage_status"),
-      outlet_b_w: watts("outlet_b_usage_status"),
-      cabin_and_frunk_w: watts("frunk_outlet_power_output"),
+      outlet_a_w: amount("outlet_a_usage_status"),
+      outlet_b_w: amount("outlet_b_usage_status"),
+      cabin_and_frunk_w: amount("frunk_outlet_power_output"),
+      // Nobody names the unit of these two.
+      bed_max_usage: amount("ab_combined_max_usage"),
+      cabin_and_frunk_max_usage: amount("frunk_cabin_max_usage"),
+      hardware: typeof hardware === "string" ? known(hardware, PRO_POWER_HARDWARE) : undefined,
     });
     const at = secondsIn(this.events.get(PRO_POWER_EVENT), "updateTime");
     return some(readings) && at !== null ? { updated_at: isoTime(at), ...readings } : readings;
@@ -418,6 +438,7 @@ export class Snapshot {
       ev: some(this.ev()),
       zone_lights: this.zoneLights(),
       pro_power: some(this.proPower()),
+      pro_power_mode_change: some(this.proPowerModeChange()),
     });
   }
 

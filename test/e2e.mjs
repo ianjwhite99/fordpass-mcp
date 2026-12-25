@@ -445,7 +445,9 @@ step("the vehicle's health, lights and Pro Power can be read", async () => {
   assert.deepEqual(health, HEALTH);
   const status = JSON.parse((await b1.call("vehicle_status")).text);
   assert.equal(status.zone_lights, "rear");
-  assert.deepEqual(status.pro_power, { updated_at: "2026-12-23T09:00:00Z", fault_status: "OK", outlet_a_w: 120 });
+  assert.deepEqual(status.pro_power, { updated_at: "2026-12-23T09:00:00Z", fault_status: "OK", outlet_a_w: 120, hardware: "DUAL_2400WAND7200W" });
+  // "On" with a zone is about the lights.
+  assert.equal(status.pro_power_mode_change, undefined);
   assert.equal(status.ev.ac_current_limit_a, 32);
 });
 

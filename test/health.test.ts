@@ -88,7 +88,6 @@ describe("zone lights", () => {
   }))["zone_lights"];
 
   it("names the lights that are on", () => {
-    expect(zones("Off", "On")).toBe("off");
     expect(zones("On", "On", "On", "On", "On")).toBe("all");
     expect(zones("On", "On", "Off", "Off", "On")).toBe("all");
     expect(zones("ON", "On", "Off", "Off", "Off")).toBe("front");
@@ -99,6 +98,8 @@ describe("zone lights", () => {
 
   it("says nothing when the state isn't clear", () => {
     for (const unclear of [
+      // `Off` and `High` may be about Pro Power, whatever the lights do.
+      zones("Off"), zones("Off", "On"), zones("Off", "Off", "Off", "Off", "Off"), zones("High", "On"),
       zones("On"), zones("On", "Off", "Off", "Off", "Off"), zones("On", "On", "On"), zones("On", "Off", "Off", "On", "On"), zones("On", "On", BAD),
       zones("On", "On", true), zones(BAD, "On"), zones("Standby", "On"), zones(undefined, "On"), zones(true, "On"), status({ metrics: {} })["zone_lights"],
     ]) expect(unclear).toBeUndefined();
@@ -126,6 +127,23 @@ describe("Pro Power", () => {
     expect(words("DcacbSomethingElse", "Off")).toMatchObject({ fault_status: "UNRECOGNIZED", mode: "OFF" });
   });
 
+  it("holds the limits and the hardware", () => {
+    const more = (bed: object, cabin: object, hardware: object) => power({ ab_combined_max_usage: bed, frunk_cabin_max_usage: cabin, hardware_config: hardware });
+    expect(more({ longValue: 200 }, { longValue: "2400" }, { stringValue: "Dual_2400WAnd7200W" })).toEqual({ bed_max_usage: 200, cabin_and_frunk_max_usage: 2400, hardware: "DUAL_2400WAND7200W" });
+    expect(more({ stringValue: "200" }, { longValue: BAD }, { stringValue: BAD })).toEqual({ hardware: "UNRECOGNIZED" });
+    expect(more({}, {}, { longValue: 1 })).toBeUndefined();
+    // Neither list has the other's words.
+    expect(power({ fault_status: { stringValue: "Dual_2400WAnd7200W" }, hardware_config: { stringValue: "Ok" } })).toEqual({ fault_status: "UNRECOGNIZED", hardware: "UNRECOGNIZED" });
+  });
+
+  it("shows the latest change of mode, unless it is about the lights", () => {
+    const change = (mode: unknown, more?: object) => status(event("pttb-power-mode-change-event", { current_power_mode: { stringValue: mode } }, more))["pro_power_mode_change"];
+    for (const mode of ["High", "Low", "Off"]) expect(change(mode, { updateTime: TIME })).toEqual({ updated_at: TIME, mode: mode.toUpperCase() });
+    expect(change("High", { updateTime: BAD })).toEqual({ mode: "HIGH" });
+    expect(change(BAD)).toEqual({ mode: "UNRECOGNIZED" });
+    for (const none of [change("On", { updateTime: TIME }), change(undefined), change(true), status({ metrics: {} })["pro_power_mode_change"]]) expect(none).toBeUndefined();
+  });
+
   it("leaves out what is absent or unreadable, and keeps Ford's text out", () => {
     expect(power({}, { updateTime: TIME })).toBeUndefined();
     expect(power({ outlet_a_usage_status: { stringValue: "250" }, outlet_b_usage_status: { longValue: "2 kW" }, frunk_outlet_power_output: {} })).toBeUndefined();
@@ -145,7 +163,9 @@ describe("merging", () => {
     expect(s.toJson(VIN, NOW)["zone_lights"]).toBe("front");
     expect(feed(s, event("pttb-update-status-event", { current_power_mode: { stringValue: "On" } }))).toBe(false);
     expect(feed(s, lights("Off"))).toBe(false);
-    expect(s.toJson(VIN, NOW)).toMatchObject({ zone_lights: "off", pro_power: { mode: "ON" } });
+    const now = s.toJson(VIN, NOW);
+    expect(now).toMatchObject({ pro_power: { mode: "ON" }, pro_power_mode_change: { mode: "OFF" } });
+    expect(now).not.toHaveProperty("zone_lights");
     expect(feed(s, { ...lights("On"), metrics: { odometer: { value: 1 } } })).toBe(true);
   });
 

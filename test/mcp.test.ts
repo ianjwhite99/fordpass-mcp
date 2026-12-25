@@ -55,7 +55,7 @@ it("a client learns the versions, and lists the tools", async () => {
   expect(body.result._meta[`${P}serverInfo`].name).toBe("fordpass-mcp");
   const list = (await send("tools/list")).body.result;
   expect(list).toMatchObject({ resultType: "complete", ttlMs: 0, cacheScope: "private" });
-  expect(list.tools).toHaveLength(5);
+  expect(list.tools).toHaveLength(8);
 });
 
 it("nobody is told to ask when no command is set to ask", async () => {
@@ -70,10 +70,10 @@ it("nobody is told to ask when no command is set to ask", async () => {
   }
 });
 
-it("only unlocking and starting are marked as sensitive, and nothing tells the app that it must ask", () => {
+it("only unlocking, starting and guard mode are marked as sensitive, and nothing tells the app that it must ask", () => {
   for (const m of ["ask", "allow"] as const) {
     const tools = [...READ_TOOLS, ...COMMANDS.map((c) => inMode(c, m))].map((t) => toolJson(t) as any);
-    expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name)).toEqual(["unlock_vehicle", "remote_start"]);
+    expect(tools.filter((t) => t.annotations.destructiveHint).map((t) => t.name)).toEqual(["unlock_vehicle", "remote_start", "set_guard_mode"]);
     expect(tools.filter((t) => t.annotations.readOnlyHint).map((t) => t.name)).toEqual(READ_TOOLS.map((t) => t.name));
     for (const t of tools) expect([Object.keys(t), Object.keys(t.annotations)]).toEqual([["name", "description", "inputSchema", "annotations"], ["readOnlyHint", "destructiveHint", "openWorldHint"]]);
   }

@@ -11,6 +11,8 @@ const STATE_MAX_AGE_S = 600;
 /** A time-to-full older than this belongs to an earlier charging session. */
 const CHARGE_TIME_MAX_AGE_S = 7200;
 const LABEL_MAX_CHARS = 40;
+/** More warnings than this at once say no more than this many do. */
+const MAX_OTHER_WARNINGS = 30;
 
 /**
  * Words from Ford reach an AI agent only if they are on one of these lists; any other becomes
@@ -28,6 +30,22 @@ const CHARGE_STATES = [
   "NOT_CHARGING", "UNKNOWN", "INVALID",
 ];
 const POWER_TYPES = ["AC_BASIC", "AC_SMART", "DC_FAST", "DC_COMBO", "NONE", "UNKNOWN", "INVALID"];
+const DIESEL_FILTER_STATES = ["NORMAL_OPERATION", "CLEANING_IN_PROGRESS", "AT_LIMIT", "OVER_LIMIT", "OVERLOADED", "UNKNOWN", "INVALID"];
+/** Owners saw `OK`, `DCACBOVERCURRENT` (the bed outlets were overloaded), `HIGH`, `LOW` and `OFF`: docs/how-it-works.md has the sources. */
+const PRO_POWER_STATES = ["OK", "DCACBOVERCURRENT", "HIGH", "LOW", "ON", "OFF", "NONE", "NO_FAULT", "FAULT", "UNKNOWN", "INVALID"];
+/** An F-150 Lightning reported `Dual_2400WAnd7200W`. */
+const PRO_POWER_HARDWARE = ["DUAL_2400WAND7200W", "UNKNOWN", "INVALID"];
+
+/** The warnings whose Ford name is known, so that they can be named outside `untrusted_text`. */
+const WARNINGS = new Map([
+  ["dieselExhaustFluidLow", "diesel_exhaust_fluid_low"],
+  ["dieselExhaustFluidSystemFault", "diesel_exhaust_fluid_system_fault"],
+  ["dieselExhaustOverTemp", "diesel_exhaust_over_temp"],
+]);
+
+/** Ford's custom events. The first one is about the work lights or about Pro Power, and doesn't say which. */
+const POWER_MODE_EVENT = "pttb-power-mode-change-event";
+const PRO_POWER_EVENT = "pttb-update-status-event";
 
 /** Doors, windows and wheels. */
 const PLACES = [
@@ -44,6 +62,9 @@ export function get(v: Json | undefined, key: string): Json | undefined {
 
 const entriesOf = (v: Json | undefined): [string, Json][] =>
   v !== null && typeof v === "object" && !Array.isArray(v) ? Object.entries(v) : [];
+
+/** A number that JSON can hold again: `JSON.parse` turns `1e999` into Infinity. */
+const finite = (v: Json | undefined): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 /** The text of a string or a number. Ford is not consistent about which one it sends. */
 export function textIn(v: Json | undefined, key: string): string {
@@ -97,6 +118,8 @@ function secondsIn(v: Json | undefined, key: string): number | null {
   return Number.isNaN(ms) ? null : Math.floor(ms / 1000);
 }
 
+const isoTime = (seconds: number): string => new Date(seconds * 1000).toISOString().replace(".000Z", "Z");
+
 /**
  * `driver_front` for a door Ford calls `UNSPECIFIED_FRONT` on side `DRIVER`, else its own name.
  * `other` for a name or side that isn't on the lists.
@@ -110,18 +133,22 @@ function place(entry: Json, key: string): string {
 
 type Group = Record<string, Json>;
 
+const some = (g: Group): Group | undefined => (Object.keys(g).length > 0 ? g : undefined);
+
 export class Snapshot {
   private readonly metrics = new Map<string, Json>();
   private readonly custom = new Map<string, Json>();
+  private readonly events = new Map<string, Json>();
   /** Unix seconds. */
   private updatedAt: number | null = null;
 
-  /** Merges one message's data. Returns whether it held metrics. `now` is in Unix seconds. */
+  /** Merges one message's data. Returns whether it held metrics; events alone don't count. `now` is in Unix seconds. */
   apply(data: Json, now: number): boolean {
     const states = get(data, "states");
     this.applyStates(states, now);
     this.applyStates(get(states, "commands"), now);
     this.updatedAt = secondsIn(data, "updateTime") ?? this.updatedAt;
+    for (const [name, event] of entriesOf(get(get(data, "events"), "customEvents"))) this.events.set(name, event);
     const metrics = get(data, "metrics");
     this.merge(metrics);
     return entriesOf(metrics).length > 0;
@@ -149,13 +176,17 @@ export class Snapshot {
   }
 
   private number(metric: string): number | undefined {
-    const v = this.value(metric);
-    return typeof v === "number" ? v : undefined;
+    return finite(this.value(metric));
   }
 
   private word(metric: string, list: string[]): string | undefined {
     const v = this.value(metric);
     return typeof v === "string" ? known(v, list) : undefined;
+  }
+
+  /** ha-fordpass reads both names. */
+  private outsideTemperature(): number | undefined {
+    return this.number("ambientTemp") ?? this.number("outsideTemperature");
   }
 
   /** The entries of a per-door, per-window or per-wheel metric. */
@@ -167,8 +198,8 @@ export class Snapshot {
   private numbersByPlace(metric: string, key: string): Group {
     const out: Group = {};
     for (const e of this.entries(metric)) {
-      const v = get(e, "value");
-      if (typeof v === "number") out[place(e, key)] = v;
+      const v = finite(get(e, "value"));
+      if (v !== undefined) out[place(e, key)] = v;
     }
     return out;
   }
@@ -240,18 +271,125 @@ export class Snapshot {
 
   private position(): Group {
     const at = get(this.value("position"), "location");
-    const lat = get(at, "lat");
-    const lon = get(at, "lon");
-    return typeof lat === "number" && typeof lon === "number" ? { lat, lon } : {};
+    const lat = finite(get(at, "lat"));
+    const lon = finite(get(at, "lon"));
+    return lat !== undefined && lon !== undefined ? { lat, lon } : {};
   }
 
   /** A custom metric's key has a prefix that differs between vehicles. */
   private customNumber(name: string): number | undefined {
     for (const [key, m] of this.custom) {
-      const v = get(m, "value");
-      if (key.includes(name) && typeof v === "number") return v;
+      const v = finite(get(m, "value"));
+      if (key.includes(name) && v !== undefined) return v;
     }
     return undefined;
+  }
+
+  /** Whether the vehicle sent this custom metric as a number, which shows that it has the feature. */
+  reports(customName: string): boolean {
+    return this.customNumber(customName) !== undefined;
+  }
+
+  /** One entry of a custom event: `{stringValue}` or `{longValue}`. */
+  private oem(event: string, key: string): Json | undefined {
+    return get(get(this.events.get(event), "oemData"), key);
+  }
+
+  /**
+   * Which work lights are on. Ford reports them only in an event, zone by zone, and leaves out zones.
+   * Undefined when the zones don't add up to one of the choices, because a guess would look like a fact.
+   * Never "off": the same event says `Off` when Pro Power's generator mode ends, whatever the lights do.
+   */
+  private zoneLights(): string | undefined {
+    const mode = textIn(this.oem(POWER_MODE_EVENT, "current_power_mode"), "stringValue").toUpperCase();
+    if (mode !== "ON") return undefined;
+    const zones: boolean[] = [];
+    for (const n of [1, 2, 3, 4]) {
+      const zone = this.oem(POWER_MODE_EVENT, `zone_${n}_active_power_status`);
+      const word = textIn(zone, "stringValue").toUpperCase();
+      if (word !== "ON" && word !== "OFF" && get(zone, "stringValue") !== undefined) return undefined;
+      zones.push(word === "ON");
+    }
+    const [front, rear, driver, passenger] = zones;
+    if ((front || rear) && (driver || passenger)) return "all";
+    const on = ["front", "rear", "driver", "passenger"].filter((_, i) => zones[i]);
+    return on.length === 1 ? on[0] : undefined;
+  }
+
+  /**
+   * The latest change of Pro Power's mode, which Ford sends without a refresh. `On` is left out, because that is what
+   * the event says about the lights: the modes that owners saw are `High`, `Low` and `Off`.
+   * An `Off` can still be about the lights.
+   */
+  private proPowerModeChange(): Group {
+    const word = get(this.oem(POWER_MODE_EVENT, "current_power_mode"), "stringValue");
+    const mode = typeof word === "string" ? known(word, PRO_POWER_STATES) : "ON";
+    if (mode === "ON") return {};
+    const at = secondsIn(this.events.get(POWER_MODE_EVENT), "updateTime");
+    return group({ updated_at: at === null ? undefined : isoTime(at), mode });
+  }
+
+  private proPower(): Group {
+    const state = (key: string): Json | undefined => {
+      const entry = this.oem(PRO_POWER_EVENT, key);
+      const v = get(entry, "stringValue") ?? get(entry, "longValue");
+      return typeof v === "string" ? known(v, PRO_POWER_STATES) : finite(v);
+    };
+    // A 64-bit number may come as a string of digits, because JSON can't hold all of them.
+    const amount = (key: string): number | undefined => {
+      const v = get(this.oem(PRO_POWER_EVENT, key), "longValue");
+      return typeof v === "string" && /^\d{1,15}$/.test(v) ? Number(v) : finite(v);
+    };
+    const hardware = get(this.oem(PRO_POWER_EVENT, "hardware_config"), "stringValue");
+    const readings = group({
+      fault_status: state("fault_status"),
+      mode: state("current_power_mode"),
+      bed_status: state("bed_power_status"),
+      frunk_status: state("frunk_power_status"),
+      outlet_a_w: amount("outlet_a_usage_status"),
+      outlet_b_w: amount("outlet_b_usage_status"),
+      cabin_and_frunk_w: amount("frunk_outlet_power_output"),
+      // Nobody names the unit of these two.
+      bed_max_usage: amount("ab_combined_max_usage"),
+      cabin_and_frunk_max_usage: amount("frunk_cabin_max_usage"),
+      hardware: typeof hardware === "string" ? known(hardware, PRO_POWER_HARDWARE) : undefined,
+    });
+    const at = secondsIn(this.events.get(PRO_POWER_EVENT), "updateTime");
+    return some(readings) && at !== null ? { updated_at: isoTime(at), ...readings } : readings;
+  }
+
+  /** The warning lights by Ford's names. ha-fordpass finds them in the metric itself, pyfordpass under its `value`. */
+  private indicators(): [string, Json][] {
+    const inner = entriesOf(this.value("indicators"));
+    return inner.length > 0 ? inner : entriesOf(this.metrics.get("indicators"));
+  }
+
+  private indicator(name: string): boolean | undefined {
+    const v = get(this.indicators().find(([n]) => n === name)?.[1], "value");
+    return typeof v === "boolean" ? v : undefined;
+  }
+
+  /** The warnings by a name from the list, and Ford's own names of the others that are on. */
+  private warnings(): { warnings?: Group; other: string[] } {
+    const on: string[] = [];
+    const other: string[] = [];
+    let off = 0;
+    let unreadable = 0;
+    let seen = false;
+    for (const [name, indicator] of this.indicators()) {
+      const v = get(indicator, "value");
+      if (v === undefined) continue;
+      seen = true;
+      if (v === false) off++;
+      else if (v !== true) unreadable++;
+      else {
+        const word = WARNINGS.get(name);
+        if (word) on.push(word);
+        else other.push(label(name));
+      }
+    }
+    const names = other.filter(Boolean).slice(0, MAX_OTHER_WARNINGS);
+    return seen ? { warnings: { on, off, ...(unreadable > 0 && { unreadable }) }, other: names } : { other: names };
   }
 
   private ev(): Group {
@@ -269,6 +407,7 @@ export class Snapshot {
       time_to_full_min: old ? undefined : this.number("xevBatteryTimeToFullCharge"),
       target_soc_ac_percent: this.customNumber("custom:global-ac-target-soc"),
       target_soc_dc_percent: this.customNumber("custom:global-dc-target-soc"),
+      ac_current_limit_a: this.customNumber("custom:global-ac-current-limit"),
     });
   }
 
@@ -277,11 +416,10 @@ export class Snapshot {
    * `locked` is left out when Ford did not send it.
    */
   toJson(vin: string, now: number): Group {
-    const some = (g: Group) => (Object.keys(g).length > 0 ? g : undefined);
     const hood = this.word("hoodStatus", OPEN_STATES);
     return group({
       vin,
-      updated_at: this.updatedAt === null ? undefined : new Date(this.updatedAt * 1000).toISOString().replace(".000Z", "Z"),
+      updated_at: this.updatedAt === null ? undefined : isoTime(this.updatedAt),
       locked: this.locked(),
       door_locks: some(this.wordsByPlace("doorLockStatus", "vehicleDoor", LOCK_STATES)),
       doors: some(group({ ...this.wordsByPlace("doorStatus", "vehicleDoor", OPEN_STATES), hood })),
@@ -294,10 +432,45 @@ export class Snapshot {
       battery_12v: some(this.battery12v()),
       tyre_pressures_kpa: some(this.numbersByPlace("tirePressure", "vehicleWheel")),
       tyre_statuses: some(this.wordsByPlace("tirePressureStatus", "vehicleWheel", LEVEL_STATES)),
-      outside_temperature_c: this.number("ambientTemp"),
+      outside_temperature_c: this.outsideTemperature(),
       alarm: this.word("alarmStatus", ALARM_STATES),
       position: some(this.position()),
       ev: some(this.ev()),
+      zone_lights: this.zoneLights(),
+      pro_power: some(this.proPower()),
+      pro_power_mode_change: some(this.proPowerModeChange()),
+    });
+  }
+
+  /**
+   * How the vehicle itself is doing. Like `toJson`, but `untrusted_text` holds words that Ford chose:
+   * the names of its warnings aren't documented, so one that isn't on the list can only be shown as it is.
+   */
+  healthJson(vin: string): Group {
+    const { warnings, other } = this.warnings();
+    return group({
+      vin,
+      updated_at: this.updatedAt === null ? undefined : isoTime(this.updatedAt),
+      oil_life_percent: this.number("oilLifeRemaining"),
+      engine_oil_temperature_c: this.number("engineOilTemp"),
+      coolant_temperature_c: this.number("engineCoolantTemp"),
+      outside_temperature_c: this.outsideTemperature(),
+      diesel_exhaust_fluid: some(group({
+        level_percent: this.number("dieselExhaustFluidLevel"),
+        // Nobody names the unit. Ford's other ranges are in km, so this one is assumed to be too.
+        range_km: this.number("dieselExhaustFluidLevelRangeRemaining"),
+        low: this.indicator("dieselExhaustFluidLow"),
+        system_fault: this.indicator("dieselExhaustFluidSystemFault"),
+      })),
+      diesel_filter: some(group({
+        status: this.word("dieselExhaustFilterStatus", DIESEL_FILTER_STATES),
+        soot_percent: this.number("dieselParticulateFilterSootLevel"),
+        exhaust_too_hot: this.indicator("dieselExhaustOverTemp"),
+      })),
+      battery_12v: some(this.battery12v()),
+      tyre_statuses: some(this.wordsByPlace("tirePressureStatus", "vehicleWheel", LEVEL_STATES)),
+      warnings,
+      untrusted_text: other.length > 0 ? { other_warnings_on: other } : undefined,
     });
   }
 }

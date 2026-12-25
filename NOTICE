@@ -5,7 +5,8 @@ the region table, request bodies, token exchange steps, websocket merge rules an
 states) are derived from ha-fordpass:
 
   https://github.com/marq24/ha-fordpass
-  commit 84fdd76c37cf4d860c77dbd0328d48ca7dfa27a5
+  commit 84fdd76c37cf4d860c77dbd0328d48ca7dfa27a5, and for the climate settings and the later commands
+  commit 03b00325f7601114abbf167cb6d3351da3619f7a
   Copyright 2025 Matthias Marquardt
   Licensed under the Apache License, Version 2.0 (see LICENSE)
 

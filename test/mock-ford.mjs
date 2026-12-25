@@ -24,6 +24,21 @@ export class MockFord {
   owners = new Map(); // code or token -> person
   live = { idp: new Set(), ford: new Set(), refresh: new Set(), auto: new Set() };
   sockets = new Set();
+  /** What Ford lists for every vehicle. */
+  capabilities = { zoneLighting: "Display", trailerLightCheck: "Display", proPowerOnBoard: "Display", guardMode: "Display" };
+  engineType = "BEV";
+  trailerChecks = new Set(); // VINs whose trailer lights are being checked
+  zoneFails = false; // refuse to choose a zone once the lights are on
+  lights = new Map(); // VIN -> the zone that is on, by Ford's number
+  guard = new Set(); // VINs with guard mode on
+  guardCode = 200; // what Ford writes into its answer to a change of guard mode
+  climateWrites = []; // the profiles Ford accepted
+  climateStuck = false; // accept a change of the climate settings without saving it
+  climate = new Map(Object.values(PEOPLE).map(({ vin }) => [vin, [
+    ["RccHeatedWindshield_Rq", "Off"], ["RccRearDefrost_Rq", "On"], ["RccHeatedSteeringWheel_Rq", "On"], ["RccLeftFrontClimateSeat_Rq", "Heated2"],
+    ["RccLeftRearClimateSeat_Rq", "Off"], ["RccRightFrontClimateSeat_Rq", "Cooled1"], ["RccRightRearClimateSeat_Rq", "Off"], ["SetPointTemp_Rq", "22_0"],
+    ["SomethingNew_Rq", "Keep"],
+  ].map(([preferenceType, preferenceValue]) => ({ preferenceType, preferenceValue }))])); // VIN -> settings
 
   token(kind, person) {
     const t = `SECRET-${kind}-${this.secrets.size + 1}`;
@@ -130,16 +145,69 @@ export class MockFord {
     if (host === "api.vehicle.ford.com" && path === "api/fpcpl-user-garage-service/v1/user/garage") {
       if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
       const { vin, nickname } = PEOPLE[this.owners.get(req.headers["auth-token"])];
-      return [207, [{ vin, nickname: this.injected ?? nickname, profile: { model: this.injected ?? "F-150 Lightning", year: "2022" } }]];
+      return [207, [{ vin, nickname: this.injected ?? nickname, capabilities: this.capabilities, profile: { model: this.injected ?? "F-150 Lightning", year: "2022", engineType: this.engineType, numberOfLightingZones: "4" } }]];
+    }
+    // As in ha-fordpass `fordpass_bridge.py`: a POST reads, and a PUT replaces the whole list.
+    if (host === "api.vehicle.ford.com" && path.startsWith("api/rcc/profile/")) {
+      if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
+      this.expect(req.headers["application-id"], "no Application-Id");
+      const { vin, ...change } = JSON.parse(body);
+      this.checkOwner(req.headers["auth-token"], vin);
+      if (req.method === "POST" && path.endsWith("/status")) {
+        return [200, { rccUserProfiles: this.climate.get(vin).map((p) => ({ ...p, preferenceValue: this.injected ?? p.preferenceValue })) }];
+      }
+      if (req.method === "PUT" && path.endsWith("/update")) {
+        this.expect(Object.keys(change).sort().join() === "crccStateFlag,userPreferences" && change.crccStateFlag === "On", "a climate change of the wrong form");
+        this.climateWrites.push(change.userPreferences);
+        if (!this.climateStuck) this.climate.set(vin, change.userPreferences);
+        return [200, { status: 200 }];
+      }
+    }
+    // As in `__request_command`: the vehicle is in the path for the lights, and in a header for guard mode. No bodies.
+    const zoned = /^api\/vehicles\/(\w+)\/(?:zonelightingactivation|([0-4])\/zonelighting)\/$/.exec(path);
+    if (host === "api.vehicle.ford.com" && (zoned || path === "api/gmfi/v1/session")) {
+      if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
+      this.expect(req.headers["application-id"], "no Application-Id");
+      this.expect(body === "", "a body where Ford's app sends none");
+      const vin = zoned?.[1] ?? req.headers["x-vin"] ?? "";
+      this.checkOwner(req.headers["auth-token"], vin);
+      if (!zoned) {
+        if (req.method === "GET") return [200, { returnCode: 200, returnMessage: this.injected ?? "ok", session: { gmStatus: this.injected ?? (this.guard.has(vin) ? "enable" : "disable") } }];
+        if (this.guardCode === 200) req.method === "PUT" ? this.guard.add(vin) : this.guard.delete(vin);
+        return [200, { returnCode: this.guardCode, returnMessage: "text that must not be shown" }];
+      }
+      if (req.method === "DELETE" && !zoned[2]) return this.lights.delete(vin), [200, {}];
+      if (req.method === "PUT") {
+        if (zoned[2] && this.zoneFails) return [404, {}];
+        if (zoned[2]) this.expect(this.lights.has(vin), "a zone while the lights are off");
+        this.lights.set(vin, zoned[2] ?? "0");
+        return [200, {}];
+      }
+    }
+    // As the description of ha-fordpass pull request 321 has it: no slash at the end, and no body.
+    const trailer = /^api\/vehicles\/(\w+)\/trailerlightcheckactivation$/.exec(path);
+    if (host === "api.vehicle.ford.com" && trailer && ["PUT", "DELETE"].includes(req.method)) {
+      if (!this.live.ford.has(req.headers["auth-token"])) return [401, {}];
+      this.expect(req.headers["application-id"], "no Application-Id");
+      this.expect(body === "", "a body where Ford's app sends none");
+      this.checkOwner(req.headers["auth-token"], trailer[1]);
+      req.method === "PUT" ? this.trailerChecks.add(trailer[1]) : this.trailerChecks.delete(trailer[1]);
+      return [200, {}];
     }
     if (host === "api.autonomic.ai" && path.endsWith("/commands")) {
       if (!this.live.auto.has(bearer)) return [401, {}];
       this.checkOwner(bearer, path);
       const command = JSON.parse(body);
+      this.expect(!command.type.includes("TrailerLightCheck"), "a trailer light check at the old address");
+      // Seconds between two readings, and minutes until they stop, as in ha-fordpass pull request 317.
+      if (command.type === "updatePTTBStatusCommand") {
+        this.expect(JSON.stringify(command.properties) === '{"frequencyAndDuration":{"frequency":3,"duration":10}}', "a Pro Power refresh without the app's timing");
+      }
+      this.expect((command.version !== undefined) === path.startsWith("v1beta/"), "a version belongs to the beta address, and only there");
       this.commands.push(command);
       if (this.dropCommands) return null;
       const id = `cmd-${this.commands.length}`;
-      const state = (commandId, toState) => ({ _data: { states: { commands: { [`${command.type}Command`]: { commandId, value: { toState } } } } } });
+      const state = (commandId, toState) => ({ _data: { states: { commands: { [command.type.endsWith("Command") ? command.type : `${command.type}Command`]: { commandId, value: { toState } } } } } });
       this.push(state("someone-else", "SUCCESS"));
       this.push(state(id, "REQUEST_QUEUED"));
       setTimeout(() => this.push(state(id, this.commandResult)), this.commandDelayMs);
@@ -162,7 +230,17 @@ export class MockFord {
       odometer: { updateTime, value: 12345.6 },
       xevBatteryStateOfCharge: { updateTime, value: 81.5 },
       position: { updateTime, value: { location: { lat: 42.3, lon: -83.2 } } },
+      oilLifeRemaining: { updateTime, value: 64 },
+      engineCoolantTemp: { updateTime, value: 88 },
+      dieselExhaustFluidLevel: { updateTime, value: 40 },
+      dieselExhaustFilterStatus: { updateTime, value: word("NORMAL_OPERATION") },
+      indicators: { dieselExhaustFluidLow: { value: true }, dieselExhaustOverTemp: { value: false }, [word("washerFluidLow")]: { value: true } },
+      customMetrics: { "x:custom:global-ac-target-soc": { value: 80 }, "x:custom:global-ac-current-limit": { value: 32 } },
     } } }));
+    ws.send(JSON.stringify({ _data: { events: { customEvents: {
+      "pttb-update-status-event": { updateTime, oemData: { fault_status: { stringValue: word("Ok") }, outlet_a_usage_status: { longValue: 120 }, hardware_config: { stringValue: word("Dual_2400WAnd7200W") } } },
+      "pttb-power-mode-change-event": { updateTime, oemData: { current_power_mode: { stringValue: word("On") }, zone_2_active_power_status: { stringValue: "On" } } },
+    } } } }));
     ws.send(JSON.stringify({ _data: { metrics: { xevBatteryStateOfCharge: { updateTime, value: 82 } } } }));
   }
 }

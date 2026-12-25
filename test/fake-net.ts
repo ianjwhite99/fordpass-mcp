@@ -24,8 +24,8 @@ export const fordUserId = (name: string): string => {
 export class FakeNet implements Net {
   readonly sent: NetRequest[] = [];
   readonly answers = new Map<string, Answer[]>();
-  /** What the next websockets deliver. A number refuses the connection with that HTTP status. */
-  readonly sockets: ((string | NetError)[] | number)[] = [];
+  /** What the next websockets deliver. Null is a silence, and a number refuses the connection with that HTTP status. */
+  readonly sockets: ((string | NetError | null)[] | number)[] = [];
   open_ = 0;
 
   on(part: string, ...answers: (Answer | [number, unknown])[]): this {

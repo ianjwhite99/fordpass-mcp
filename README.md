@@ -13,15 +13,24 @@ This is an [MCP](https://modelcontextprotocol.io) server that you can also host 
 |---|---|
 | `list_vehicles` | Lists the vehicles on the account |
 | `vehicle_status` | Reads the latest reported state: locks, doors, fuel or battery, range, tires, position |
+| `vehicle_health` | Reads oil life, temperatures, diesel exhaust fluid and filter, 12 V battery, tire statuses and warning indicators, as far as the vehicle reports them. [What it can't tell](docs/how-it-works.md#vehicle-health) |
+| `climate_settings` | Reads the settings Ford has saved for remote climate control: cabin temperature, heated windshield, rear defrost, heated steering wheel, seats |
+| `guard_mode_status` | Reads whether guard mode is on. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
 | `sign_in_status` | Tells whether Ford is connected |
 | `command_status` | Tells what became of a slow command |
 | `lock_vehicle`, `unlock_vehicle` | Locks and unlocks the doors |
 | `remote_start`, `cancel_remote_start` | Starts and stops the engine or climate |
-| `horn_and_lights` | Sounds the horn and flashes the lights for about 3 seconds |
+| `set_climate_settings` | Changes one or more of those climate settings and keeps the others. [What Ford confirms](docs/how-it-works.md#climate-settings) |
+| `horn_and_lights` | Sounds the horn and flashes the lights for 1, 3 or 5 seconds |
+| `zone_lighting` | Turns the zone lights on, all of them or one zone, or off. [How](docs/how-it-works.md#horn-and-zone-lighting) |
 | `refresh_vehicle` | Wakes the vehicle for fresh data |
 | `charge_start`, `charge_pause`, `charge_cancel` | Controls charging on electric vehicles |
+| `set_charging_settings` | Changes the charge limit and the charging current on electric and plug-in hybrid vehicles. [What else it changes](docs/how-it-works.md#charging-settings) |
+| `trailer_light_check` | Starts or stops the trailer light check. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
+| `refresh_pro_power` | Asks the vehicle for 10 minutes of live Pro Power Onboard data. It doesn't switch outlets. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
+| `set_guard_mode` | Turns guard mode on or off. [Unverified](docs/how-it-works.md#trailer-lights-pro-power-and-guard-mode) |
 
-Everything from `lock_vehicle` down is a command. The others only read.
+Everything from `lock_vehicle` down is a command. The others only read. **Unverified** means that the source of the request says it doesn't work there, or has it switched off.
 
 FordPass accounts from North America, Europe, Australia, New Zealand and South Africa can be chosen, and Lincoln accounts from the United States.
 
@@ -177,6 +186,8 @@ Then check what the agent will be able to do, and select **Connect**.
 
 Every command is allowed at first, unlocking and starting included. Open [the server's site](https://fordpass.ianwhite.workers.dev), find **Permissions**, choose **Off** for a command and select **Save permissions**. To do this before an agent connects, sign in on the site first.
 
+A command that is added to the server later starts as **Off** in accounts that exist already. That applies to `set_climate_settings`, `zone_lighting`, `set_charging_settings`, `trailer_light_check`, `refresh_pro_power` and `set_guard_mode`: choose **Allow** or **Ask me** to use one. New accounts allow them.
+
 ### 4. Try it
 
 Ask your agent "Is my Ford locked?"
@@ -185,7 +196,7 @@ The browser stays signed in for 30 days. An agent stays connected as long as it 
 
 ## Permissions
 
-By default, every command works at once, and **your agent's app decides whether to ask you first**. The server marks `unlock_vehicle` and `remote_start` as sensitive and the reading tools as read-only, so that an app can ask about the right ones. It can't make an app ask. In an auto mode, an agent could unlock or start the vehicle without a question.
+By default, every command works at once, and **your agent's app decides whether to ask you first**. The server marks `unlock_vehicle`, `remote_start` and `set_guard_mode` as sensitive and the reading tools as read-only, so that an app can ask about the right ones. It can't make an app ask. In an auto mode, an agent could unlock or start the vehicle, or turn off guard mode, without a question.
 
 For a limit that holds for every agent, open your server's address in a browser and choose for each command:
 
